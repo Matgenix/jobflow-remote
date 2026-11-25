@@ -32,6 +32,11 @@ BATCH_INFO_FILENAME = "batch_info.json"
 _RESOURCES_CLASSES = (BaseQResources,)
 
 
+def is_resource_obj(value: Any) -> bool:
+    """Return True if ``value`` is a QResources or QCloudResources instance."""
+    return isinstance(value, _RESOURCES_CLASSES)
+
+
 def get_initial_job_doc_dict(
     job: Job,
     parents: list[str] | None,
