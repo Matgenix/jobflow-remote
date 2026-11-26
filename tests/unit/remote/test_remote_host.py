@@ -45,3 +45,36 @@ def test_remove_missing_file(tmp_path):
     sftp_remove.side_effect = PermissionError
     with pytest.raises(PermissionError):
         host.remove("/a.txt")
+
+
+def test_close_moves_to_gateway_after_error(monkeypatch):
+    # An error while closing a connection must not stop the loop over the
+    # gateways, nor make it close the same connection forever.
+    import fabric
+
+    from jobflow_remote.remote.host.remote import RemoteHost
+
+    class CloseCalledAgainError(BaseException):
+        # a BaseException is not caught by close(): the test fails instead of
+        # hanging if the same connection is closed twice.
+        pass
+
+    gateway = fabric.Connection("gateway.example.org")
+    main = fabric.Connection("main.example.org", gateway=gateway)
+
+    calls = []
+
+    def failing_close():
+        calls.append("main")
+        if calls.count("main") > 1:
+            raise CloseCalledAgainError
+        raise OSError("Socket is closed")
+
+    monkeypatch.setattr(main, "close", failing_close)
+    monkeypatch.setattr(gateway, "close", lambda: calls.append("gateway"))
+
+    host = RemoteHost(host="main.example.org")
+    host._connection = main
+
+    assert host.close() is False
+    assert calls == ["main", "gateway"]
