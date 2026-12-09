@@ -580,7 +580,7 @@ the ``Runner``.
 
 The workers are ``aws_cpu`` (CPU queue) and ``aws_gpu`` (GPU queue).
 ``scheduler_kwargs`` are passed to the AWS Batch scheduler
-(``qtoolkit.io.api.AWSBatchIO``). ``storage_kwargs`` are passed to the S3
+(``qtoolkit.api.AWSBatchIO``). ``storage_kwargs`` are passed to the S3
 storage (``jobflow_remote.remote.storage.S3Storage``). ``profile_name`` is the
 profile from Step 4.
 
