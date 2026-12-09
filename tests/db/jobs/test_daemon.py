@@ -374,6 +374,42 @@ def test_kill_skip_doc_undetermined_status(
     assert daemon_manager.check_status() == DaemonStatus.STOPPED
 
 
+def test_get_running_runner_differences(
+    daemon_manager, job_controller, monkeypatch
+) -> None:
+    from jobflow_remote.jobs.daemon import RUNNER_IDENTITY_FIELDS
+
+    # the information of a runner started from this machine, as start() stores it
+    runner_info = daemon_manager._get_runner_info()
+    assert daemon_manager.get_running_runner_differences(runner_info) == []
+
+    # each field changed alone is the only one reported
+    for field in RUNNER_IDENTITY_FIELDS:
+        claim = {**runner_info, field: "XXXXXXX"}
+        assert daemon_manager.get_running_runner_differences(claim) == [field]
+
+    # the other fields, MAC address included, are not compared
+    claim = {**runner_info, "mac_address": "XXXXXXX", "start_time": None}
+    assert daemon_manager.get_running_runner_differences(claim) == []
+
+    # a missing field counts as different
+    claim = {k: v for k, v in runner_info.items() if k != "user"}
+    assert daemon_manager.get_running_runner_differences(claim) == ["user"]
+
+    # neither supervisord nor the runner document's lock are needed
+    def fail(*args, **kwargs):
+        raise AssertionError("supervisord should not be contacted")
+
+    monkeypatch.setattr(daemon_manager, "get_processes_info", fail)
+    monkeypatch.setattr(daemon_manager, "get_interface", fail)
+    job_controller.auxiliary.find_one_and_update(
+        {"running_runner": {"$exists": True}}, {"$set": {"running_runner": runner_info}}
+    )
+    with daemon_manager.lock_runner_doc():
+        running_runner = job_controller.get_running_runner()
+        assert daemon_manager.get_running_runner_differences(running_runner) == []
+
+
 def test_stop_restart_diff(daemon_manager, caplog, wait_daemon_started):
     from jobflow_remote.jobs.daemon import DaemonStatus
 
@@ -443,6 +479,11 @@ def test_missing_running_runner_doc(
         ).deleted_count
         == 1
     )
+
+    # the runner cannot be restarted, and is left running
+    with pytest.raises(ValueError, match=error):
+        daemon_manager.restart(raise_on_error=True)
+    assert daemon_manager.check_status() == DaemonStatus.RUNNING
 
     # daemon can be stopped
     daemon_manager.stop(raise_on_error=True)

@@ -34,6 +34,7 @@ from jobflow_remote.cli.utils import (
 )
 from jobflow_remote.config.base import LogLevel
 from jobflow_remote.jobs.daemon import (
+    RUNNER_IDENTITY_FIELDS,
     DaemonError,
     DaemonManager,
     DaemonStatus,
@@ -778,15 +779,9 @@ def info(
         last_ping = pings_data[-1]
         diffs = []
         if running_runner_doc:
-            data_to_check = [
-                "hostname",
-                "project_name",
-                "user",
-                "daemon_dir",
-            ]
             diffs = [
                 d
-                for d in data_to_check
+                for d in RUNNER_IDENTITY_FIELDS
                 if running_runner_doc.get(d) != last_ping.get(d)
             ]
         if procs_info_dict and str(
