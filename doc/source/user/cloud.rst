@@ -160,7 +160,7 @@ the ``aws`` extra. Use conda or uv:
 
             conda create -n jfr python=3.12 -y
             conda activate jfr
-            pip install "jobflow-remote[aws] @ git+https://github.com/hrushikesh-s/jobflow-remote.git@cloud-worker-docs" "qtoolkit[aws] @ git+https://github.com/hrushikesh-s/qtoolkit.git@aws-batch-api"
+            pip install "jobflow-remote[aws] @ git+https://github.com/hrushikesh-s/jobflow-remote.git@cloud-worker-docs" "qtoolkit[aws] @ git+https://github.com/Matgenix/qtoolkit.git@develop"
 
     .. tab-item:: uv
         :sync: uv
@@ -169,7 +169,7 @@ the ``aws`` extra. Use conda or uv:
 
             uv venv ~/.venvs/jfr --python 3.12
             source ~/.venvs/jfr/bin/activate
-            uv pip install "jobflow-remote[aws] @ git+https://github.com/hrushikesh-s/jobflow-remote.git@cloud-worker-docs" "qtoolkit[aws] @ git+https://github.com/hrushikesh-s/qtoolkit.git@aws-batch-api"
+            uv pip install "jobflow-remote[aws] @ git+https://github.com/hrushikesh-s/jobflow-remote.git@cloud-worker-docs" "qtoolkit[aws] @ git+https://github.com/Matgenix/qtoolkit.git@develop"
 
 Every command on your computer from here on runs in this environment. When
 you open a new terminal on your computer, activate it first:
@@ -621,7 +621,7 @@ Step 6. Check the setup
        exec_config = ExecutionConfig(
            pre_run=(
                "apt-get -qq update && apt-get -qq install -y git > /dev/null && "
-               'pip install -q --no-cache-dir "jobflow-remote[aws] @ git+https://github.com/hrushikesh-s/jobflow-remote.git@cloud-worker-docs" "qtoolkit[aws] @ git+https://github.com/hrushikesh-s/qtoolkit.git@aws-batch-api"'
+               'pip install -q --no-cache-dir "jobflow-remote[aws] @ git+https://github.com/hrushikesh-s/jobflow-remote.git@cloud-worker-docs" "qtoolkit[aws] @ git+https://github.com/Matgenix/qtoolkit.git@develop"'
            )
        )
        resources = QCloudResources(vcpus=1, memory=1800, time_limit=900)
@@ -1050,7 +1050,7 @@ pulled before.
            pip install --index-url "$TORCH_INDEX" torch && \
            pip install "numpy<=2.2" "mace-torch>=0.3.16" \
              "jobflow-remote[aws] @ git+https://github.com/hrushikesh-s/jobflow-remote.git@cloud-worker-docs" \
-             "qtoolkit[aws] @ git+https://github.com/hrushikesh-s/qtoolkit.git@aws-batch-api" \
+             "qtoolkit[aws] @ git+https://github.com/Matgenix/qtoolkit.git@develop" \
              "atomate2[pheasy,ase]" "f90nml>=1.3.1" "h5py>=3.6.0" "numba>=0.58.1" \
              "scikit-learn>=1.0.2" "spglib>=1.16.3" && \
            pip install --no-deps "pheasy @ git+https://gitlab.com/hpsahasrabuddhe/pheasy.git@9f24162a4ed0f0ab8911d382fd2617944aade55d"
@@ -2059,7 +2059,7 @@ different versions can fail to run the jobs.
                    .. code-block:: bash
 
                        jf -p aws_ht runner shutdown --wait
-                       pip install --force-reinstall --no-deps "jobflow-remote[aws] @ git+https://github.com/hrushikesh-s/jobflow-remote.git@cloud-worker-docs" "qtoolkit[aws] @ git+https://github.com/hrushikesh-s/qtoolkit.git@aws-batch-api"
+                       pip install --force-reinstall --no-deps "jobflow-remote[aws] @ git+https://github.com/hrushikesh-s/jobflow-remote.git@cloud-worker-docs" "qtoolkit[aws] @ git+https://github.com/Matgenix/qtoolkit.git@develop"
                        jf -p aws_ht runner start
                        jf -p aws_ht runner status
 
@@ -2069,7 +2069,7 @@ different versions can fail to run the jobs.
                    .. code-block:: bash
 
                        jf -p aws_ht runner shutdown --wait
-                       uv pip install --reinstall-package jobflow-remote --reinstall-package qtoolkit "jobflow-remote[aws] @ git+https://github.com/hrushikesh-s/jobflow-remote.git@cloud-worker-docs" "qtoolkit[aws] @ git+https://github.com/hrushikesh-s/qtoolkit.git@aws-batch-api"
+                       uv pip install --reinstall-package jobflow-remote --reinstall-package qtoolkit "jobflow-remote[aws] @ git+https://github.com/hrushikesh-s/jobflow-remote.git@cloud-worker-docs" "qtoolkit[aws] @ git+https://github.com/Matgenix/qtoolkit.git@develop"
                        jf -p aws_ht runner start
                        jf -p aws_ht runner status
 
@@ -2082,7 +2082,7 @@ different versions can fail to run the jobs.
 
            .. code-block:: bash
 
-               uv pip install --reinstall-package jobflow-remote --reinstall-package qtoolkit "jobflow-remote[aws] @ git+https://github.com/hrushikesh-s/jobflow-remote.git@cloud-worker-docs" "qtoolkit[aws] @ git+https://github.com/hrushikesh-s/qtoolkit.git@aws-batch-api" && sudo systemctl restart jfr-runner && systemctl is-active jfr-runner
+               uv pip install --reinstall-package jobflow-remote --reinstall-package qtoolkit "jobflow-remote[aws] @ git+https://github.com/hrushikesh-s/jobflow-remote.git@cloud-worker-docs" "qtoolkit[aws] @ git+https://github.com/Matgenix/qtoolkit.git@develop" && sudo systemctl restart jfr-runner && systemctl is-active jfr-runner
 
            The last command prints ``active``.
 
@@ -2185,7 +2185,7 @@ The S3 bucket and its copies of the job folders are kept.
 
        OUT() { aws cloudformation describe-stacks --stack-name jfr-lab --query "Stacks[0].Outputs[?OutputKey=='$1'].OutputValue" --output text; }
        CMD="import os; from jobflow_remote.remote.storage import S3Storage; os.path.isdir('/mnt/jfr/runs') and S3Storage(bucket='$(OUT S3BucketName)', prefix='runs', region_name='$(OUT Region)').upload_dir('/mnt/jfr/runs', '.')"
-       OVERRIDES=$(python3 -c 'import json, sys; print(json.dumps({"command": ["sh", "-c", "apt-get -qq update && apt-get -qq install -y git > /dev/null && pip install -q --no-cache-dir \"jobflow-remote[aws] @ git+https://github.com/hrushikesh-s/jobflow-remote.git@cloud-worker-docs\" \"qtoolkit[aws] @ git+https://github.com/hrushikesh-s/qtoolkit.git@aws-batch-api\" && python -c \"$0\"", sys.argv[1]]}))' "$CMD")
+       OVERRIDES=$(python3 -c 'import json, sys; print(json.dumps({"command": ["sh", "-c", "apt-get -qq update && apt-get -qq install -y git > /dev/null && pip install -q --no-cache-dir \"jobflow-remote[aws] @ git+https://github.com/hrushikesh-s/jobflow-remote.git@cloud-worker-docs\" \"qtoolkit[aws] @ git+https://github.com/Matgenix/qtoolkit.git@develop\" && python -c \"$0\"", sys.argv[1]]}))' "$CMD")
        COPY_JOB=$(aws batch submit-job --job-name copy-job-folders --job-queue "$(OUT CpuJobQueueArn)" --job-definition "$(OUT CpuJobDefinitionArn)" --container-overrides "$OVERRIDES" --query jobId --output text)
        STATUS=SUBMITTED
        while [ "$STATUS" != SUCCEEDED ] && [ "$STATUS" != FAILED ]; do sleep 20; STATUS=$(aws batch describe-jobs --jobs "$COPY_JOB" --query 'jobs[0].status' --output text); echo "$STATUS"; done
