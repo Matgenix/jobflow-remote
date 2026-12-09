@@ -88,7 +88,7 @@ def s3_env(monkeypatch):
 def aws_cloud_env(monkeypatch):
     boto3 = pytest.importorskip("boto3")
     moto = pytest.importorskip("moto")
-    pytest.importorskip("qtoolkit.io.api")
+    pytest.importorskip("qtoolkit.api")
     _set_fake_aws_env(monkeypatch)
 
     with moto.mock_aws(config={"batch": {"use_docker": False}}):
@@ -343,8 +343,8 @@ class TestS3Storage:
 
 class TestCloudWorkerAndQueueManager:
     def test_cloud_worker_validation_and_project_schema(self):
-        pytest.importorskip("qtoolkit.io.api")
-        from qtoolkit.io.api import AWSBatchIO
+        pytest.importorskip("qtoolkit.api")
+        from qtoolkit.api import AWSBatchIO
         from qtoolkit.io.slurm import SlurmIO
 
         worker = CloudWorker(
@@ -489,7 +489,7 @@ class TestCloudWorkerAndQueueManager:
         assert cancel_res.status == CancelStatus.SUCCESSFUL
 
     def test_job_doc_resources(self):
-        pytest.importorskip("qtoolkit.io.api")
+        pytest.importorskip("qtoolkit.api")
         from qtoolkit.core.data_objects import QCloudResources
 
         jf_job = add(1, 2)

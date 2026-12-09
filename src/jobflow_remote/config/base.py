@@ -22,8 +22,8 @@ from pydantic import (
 from qtoolkit.io import BaseSchedulerIO, scheduler_mapping
 
 try:
-    from qtoolkit.io.api import api_scheduler_mapping
-    from qtoolkit.io.api.base import BaseAPISchedulerIO
+    from qtoolkit.api import api_scheduler_mapping
+    from qtoolkit.api.base import BaseAPISchedulerIO
 except ImportError:  # pragma: no cover - older qtoolkit releases
     BaseAPISchedulerIO = None
     api_scheduler_mapping = {}
@@ -640,7 +640,7 @@ class CloudWorker(WorkerBase):
     ``scheduler_kwargs`` are passed to the qtoolkit scheduler class selected by
     ``scheduler_type``, and ``storage_kwargs`` are passed to the storage class
     selected by ``storage_type``. For AWS Batch and S3, see the arguments of
-    :class:`~qtoolkit.io.api.aws_batch.AWSBatchIO` and
+    :class:`~qtoolkit.api.aws_batch.AWSBatchIO` and
     :class:`~jobflow_remote.remote.storage.s3.S3Storage`. When
     ``scheduler_type`` is a serialized scheduler dict, ``scheduler_kwargs`` is
     not used.
@@ -657,7 +657,7 @@ class CloudWorker(WorkerBase):
     scheduler_type: str | dict = Field(
         "aws_batch",
         validate_default=True,
-        description="Cloud scheduler type, a key of qtoolkit.io.api.api_scheduler_mapping, "
+        description="Cloud scheduler type, a key of qtoolkit.api.api_scheduler_mapping, "
         "or a serialized BaseAPISchedulerIO dict.",
     )
     scheduler_kwargs: dict[str, Any] = Field(
@@ -692,7 +692,7 @@ class CloudWorker(WorkerBase):
     def check_scheduler_type(cls, scheduler_type: str | dict) -> str | dict:
         if BaseAPISchedulerIO is None:
             raise ImportError(
-                "CloudWorker needs a qtoolkit version with qtoolkit.io.api. Upgrade qtoolkit."
+                "CloudWorker needs a qtoolkit version with qtoolkit.api. Upgrade qtoolkit."
             )
         return cls._validate_scheduler_type(
             scheduler_type,
