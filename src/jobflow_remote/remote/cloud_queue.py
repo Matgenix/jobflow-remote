@@ -8,13 +8,13 @@ from qtoolkit.core.data_objects import QResources
 from jobflow_remote.remote.queue import BaseQueueManager
 
 if TYPE_CHECKING:
+    from qtoolkit.api.base import BaseAPISchedulerIO
     from qtoolkit.core.data_objects import (
         BaseQResources,
         CancelResult,
         QJob,
         SubmissionResult,
     )
-    from qtoolkit.io.api.base import BaseAPISchedulerIO
 
 
 class CloudQueueManager(BaseQueueManager):
