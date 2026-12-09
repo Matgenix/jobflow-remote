@@ -119,8 +119,8 @@ This guide uses two terminals. Every command block says which one to use.
 
 * **Your computer** is the machine where you submit flows and run the
   ``Runner``. It needs Python and access to your MongoDB database.
-* Part 2 can move the ``Runner`` to an EC2 instance. Its blocks then say
-  **on the instance**.
+* Part 2 can move the ``Runner`` to an EC2 instance. The steps that run
+  there start with **On the instance**.
 * **AWS CloudShell** is a terminal inside the AWS Console in your web
   browser. Its AWS CLI is already signed in as your AWS Console user. This
   user needs permission to create IAM roles and CloudFormation stacks (for
