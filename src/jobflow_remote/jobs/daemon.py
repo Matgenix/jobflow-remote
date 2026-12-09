@@ -39,6 +39,18 @@ logger = logging.getLogger(__name__)
 DAEMON_IDENTIFIER_PREFIX = "jfr-"
 
 
+#: The fields of the running runner's information in the DB that tell whether
+#: it was started from this machine, by this user, for this project and from
+#: this folder. The MAC address is left out on purpose: it may change on the
+#: same machine (several network devices, cloud VMs).
+RUNNER_IDENTITY_FIELDS: tuple[str, ...] = (
+    "hostname",
+    "project_name",
+    "user",
+    "daemon_dir",
+)
+
+
 supervisord_conf_str = """
 [unix_http_server]
 file=$sock_file
@@ -1138,7 +1150,9 @@ class DaemonManager:
         bool
             True if the daemon is restarted correctly, False otherwise.
         """
-        with self.lock_runner_doc(allow_missing=True) as lock:
+        # The runner document is required, as in start(): without it the
+        # runner would be stopped and then fail to start.
+        with self.lock_runner_doc() as lock:
             status = self.check_status()
             proceed, _ = self._check_runner_doc_on_stop(
                 lock.locked_document,
@@ -1310,6 +1324,55 @@ class DaemonManager:
             if a:
                 a.kill()
 
+    def _get_local_runner_identity(self) -> dict[str, str | None]:
+        """
+        Get the values of the fields in RUNNER_IDENTITY_FIELDS for this machine.
+
+        Neither the DB nor supervisord are accessed.
+
+        Returns
+        -------
+        dict
+            The local value of each field in RUNNER_IDENTITY_FIELDS.
+        """
+        return {
+            "hostname": socket.gethostname(),
+            "project_name": self.project.name,
+            "user": getpass.getuser(),
+            "daemon_dir": self.project.daemon_dir,
+        }
+
+    def get_running_runner_differences(self, running_runner: dict) -> list[str]:
+        """
+        Compare the information of a running runner from the DB with this machine.
+
+        The fields in RUNNER_IDENTITY_FIELDS are compared. Unlike
+        check_matching_runner, this neither locks the runner document in the DB
+        nor contacts supervisord, so it can be called at any time, even while
+        another process holds the lock.
+
+        Parameters
+        ----------
+        running_runner
+            The running runner's information, as returned by
+            ``JobController.get_running_runner()`` when a runner is recorded
+            (i.e. neither None nor "NO_DOCUMENT").
+
+        Returns
+        -------
+        list[str]
+            The fields that differ, among those in RUNNER_IDENTITY_FIELDS and
+            in the same order. A field missing from running_runner counts as
+            different. Empty if the runner is recorded for this machine, user,
+            project and folder.
+        """
+        local_data = self._get_local_runner_identity()
+        return [
+            field
+            for field in RUNNER_IDENTITY_FIELDS
+            if running_runner.get(field) != local_data[field]
+        ]
+
     def _get_runner_info(self, daemon_identifier: str | None = None) -> dict:
         """
         Generate a dictionary with the information about the runner and
@@ -1327,7 +1390,6 @@ class DaemonManager:
         dict
             The information about the runner.
         """
-        user = getpass.getuser()
         # Note that this approach may give a different MAC address for the
         # same machine, if more than one network device is present (this
         # may also include local virtual machines). Consider replacing this
@@ -1348,11 +1410,8 @@ class DaemonManager:
                     break
         return {
             "processes_info": self.get_processes_info(),
-            "hostname": socket.gethostname(),
+            **self._get_local_runner_identity(),
             "mac_address": mac_address,
-            "user": user,
-            "daemon_dir": self.project.daemon_dir,
-            "project_name": self.project.name,
             "start_time": datetime.datetime.now(datetime.timezone.utc),
             "last_pinged": datetime.datetime.now(datetime.timezone.utc),
             "runner_options": self.project.runner.model_dump(mode="json"),
@@ -1463,17 +1522,7 @@ class DaemonManager:
                 )
                 return [], None
 
-        local_data = self._get_runner_info(daemon_identifier=local_identifier)
-        # not testing on the MAC address as it may change due to identifying
-        # different network devices on the same machine or changing in
-        # cloud VMs.
-        data_to_check = [
-            "hostname",
-            "project_name",
-            "user",
-            "daemon_dir",
-        ]
-        diffs = [d for d in data_to_check if local_data[d] != db_data[d]]
+        diffs = self.get_running_runner_differences(db_data)
         # If both identifiers are available and differ, the runner in the DB is not
         # the local one, even if all the other information matches.
         if local_identifier:
@@ -1485,6 +1534,10 @@ class DaemonManager:
             )
             return [], None
 
+        local_data = {
+            **self._get_local_runner_identity(),
+            "daemon_identifier": local_identifier,
+        }
         error = "A daemon runner process associated to this database may be already running.\n"
         helper_sentences = {
             "daemon_identifier": "managed by another supervisord process",
@@ -1495,7 +1548,7 @@ class DaemonManager:
         }
         for d in diffs:
             error += (
-                f"- It seems to be {helper_sentences[d]}: {db_data[d]}"
+                f"- It seems to be {helper_sentences[d]}: {db_data.get(d)}"
                 f" (current {local_data[d]})\n"
             )
         error += (
