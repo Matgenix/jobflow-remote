@@ -93,7 +93,7 @@ Costs and waiting compared with NERSC
        address per running instance
    * - Usage
      - Iris
-     - Cost Explorer and the budget of Part 1, about a day later
+     - Cost Explorer and your AWS budget, about a day later
 
 To keep the cost low on AWS:
 
@@ -125,6 +125,17 @@ This guide uses two terminals. Every command block says which one to use.
   browser. Its AWS CLI is already signed in as your AWS Console user. This
   user needs permission to create IAM roles and CloudFormation stacks (for
   example the ``AdministratorAccess`` policy).
+
+You need an AWS account. If your lab has one, ask its administrator for a
+Console user with these permissions. Otherwise, create an account at
+https://portal.aws.amazon.com/billing/signup. It asks for an email address, a
+credit card, and a phone number. Choose the **Paid plan**. The Free plan can
+start only Free Tier instance types, so the jobs of this guide would not run.
+New accounts get 100 USD of credits on both plans.
+
+Create a budget, so that AWS emails you when the cost passes an amount you
+choose. In the AWS Console, search for **Budgets**, click **Create budget**,
+and choose the **Monthly cost budget** template.
 
 To open CloudShell:
 
@@ -234,13 +245,14 @@ Step 3 sets the maximum vCPUs of each queue to its quota. A job with
 jobs at once.
 
 New accounts often start with small quotas and with GPU quotas of ``0``. In
-CloudShell, ask for 64 vCPUs of Spot standard instances and 4 vCPUs of Spot
-GPU instances:
+CloudShell, ask for 64 vCPUs of Spot standard instances, and for 4 vCPUs of
+both Spot and On-Demand GPU instances:
 
 .. code-block:: bash
 
     aws service-quotas request-service-quota-increase --service-code ec2 --quota-code L-34B43A08 --desired-value 64
     aws service-quotas request-service-quota-increase --service-code ec2 --quota-code L-3819A6DF --desired-value 4
+    aws service-quotas request-service-quota-increase --service-code ec2 --quota-code L-DB2E81BA --desired-value 4
 
 Check the requests later in CloudShell:
 
@@ -250,8 +262,17 @@ Check the requests later in CloudShell:
 
 Skip a request if the quota is already at least that value. If a request
 for the same quota is still open, the command for that quota fails with
-``ResourceAlreadyExistsException``. AWS answers within a few days. Wait for
-``APPROVED`` before you add the GPU queue in Step 3.
+``ResourceAlreadyExistsException``.
+
+The status ``CASE_OPENED`` means that AWS opened a support case for the
+request. AWS may email you questions about it. In the AWS Console, search
+for **Support Center** and answer them under **Your support cases**. Say
+what you run, for example "Scientific simulations with AWS Batch. Up to 64
+vCPUs of Spot c7i and m7i instances, and one g5.xlarge or g6.xlarge GPU
+instance for machine-learning force fields." An answer can take from a few
+days to a few weeks. AWS may approve one GPU quota and not the other. If
+only the On-Demand GPU quota is approved, add ``GpuAllocationType=EC2`` in
+Step 3. Wait for ``APPROVED`` before you add the GPU queue in Step 3.
 
 Step 3. Deploy the AWS stack
 ----------------------------
