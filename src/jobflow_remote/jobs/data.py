@@ -5,8 +5,8 @@ from functools import cached_property
 from typing import Any
 
 from jobflow import Flow, Job
-from monty.json import jsanitize
-from pydantic import BaseModel, Field, field_validator
+from monty.json import MontyDecoder, jsanitize
+from pydantic import BaseModel, Field, InstanceOf, field_validator
 from qtoolkit.core.data_objects import QResources, QState
 
 from jobflow_remote.config.base import ExecutionConfig
@@ -20,6 +20,9 @@ from jobflow_remote.jobs.state import (
 IN_FILENAME = "jfremote_in.json"
 OUT_FILENAME = "jfremote_out.json"
 BATCH_INFO_FILENAME = "batch_info.json"
+
+# The classes (and their subclasses) accepted as resources of a JobDoc.
+_RESOURCES_CLASSES = (QResources,)
 
 
 def get_initial_job_doc_dict(
@@ -325,7 +328,11 @@ class JobDoc(BaseModel):
     updated_on: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
     priority: int = 0
     exec_config: ExecutionConfig | str | None = None
-    resources: QResources | dict | None = None
+    # InstanceOf only accepts objects that are already QResources. Otherwise
+    # pydantic would convert into QResources any dict that is a valid input
+    # for it (e.g. an empty dict). Serialized resources are deserialized in
+    # resources_validator.
+    resources: InstanceOf[QResources] | dict | None = None
 
     stored_data: dict | None = None
 
@@ -351,7 +358,7 @@ class JobDoc(BaseModel):
         )
         d["job"] = jsanitize(job, strict=True, allow_bson=True)
         # required since the resources are not serialized otherwise
-        if isinstance(self.resources, QResources):
+        if isinstance(self.resources, _RESOURCES_CLASSES):
             d["resources"] = self.resources.as_dict()
         return d
 
@@ -364,6 +371,44 @@ class JobDoc(BaseModel):
     @classmethod
     def previous_state_validator(cls, value):
         return _validate_job_state(value)
+
+    @field_validator("resources", mode="before")
+    @classmethod
+    def resources_validator(cls, value: Any) -> Any:
+        """
+        Deserialize the resources if they are a serialized resources object.
+
+        Only a dictionary with "@module" and "@class" keys that deserializes
+        to one of the supported resources classes (or a subclass) is
+        converted. Any other dictionary is kept as it is, even if its keys are
+        valid arguments of a resources class, since qtoolkit interprets a
+        plain dictionary differently from a resources object.
+
+        Parameters
+        ----------
+        value
+            The value of the resources to be validated.
+
+        Returns
+        -------
+        Any
+            The deserialized resources object, or the value unchanged.
+        """
+        if isinstance(value, dict) and "@module" in value and "@class" in value:
+            # Importing the class from "@module"/"@class" and calling its from_dict
+            # directly would be ~2.5 µs faster per document, if ever needed.
+            try:
+                decoded = MontyDecoder().process_decoded(value)
+            except Exception as exc:
+                # pydantic only converts ValueError and AssertionError
+                # into a ValidationError.
+                raise ValueError(
+                    f"Error while deserializing the resources as "
+                    f"{value['@class']}: {exc}"
+                ) from exc
+            if isinstance(decoded, _RESOURCES_CLASSES):
+                return decoded
+        return value
 
 
 class FlowDoc(BaseModel):
