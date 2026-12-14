@@ -399,6 +399,10 @@ class JobDoc(BaseModel):
             # directly would be ~2.5 µs faster per document, if ever needed.
             try:
                 decoded = MontyDecoder().process_decoded(value)
+            except ImportError:
+                # older monty versions raise if the module is not available,
+                # newer ones return the dict: keep it as a dict in both cases.
+                return value
             except Exception as exc:
                 # pydantic only converts ValueError and AssertionError
                 # into a ValidationError.
