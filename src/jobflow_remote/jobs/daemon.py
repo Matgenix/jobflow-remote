@@ -402,6 +402,13 @@ class DaemonManager:
                 running = False
         except psutil.NoSuchProcess:
             running = False
+        except psutil.AccessDenied:
+            # Likely a stale pid file, whose pid now belongs to a process of
+            # another user: it cannot be the supervisord of this user.
+            logger.warning(
+                f"pid {pid} belongs to a process that cannot be accessed, likely of a different user"
+            )
+            running = False
 
         # Here it used to delete the pid files in case they existed and running==False.
         # This can cause issues with multiple machines sharing the same home.
