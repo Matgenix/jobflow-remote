@@ -35,9 +35,12 @@ def _get_job_doc_dict(resources) -> dict:
 def test_job_doc_resources_dict(resources) -> None:
     # dictionaries are never converted to QResources, even if they are valid
     # arguments for QResources, unless they are serialized resources objects.
+    from copy import deepcopy
+
     from jobflow_remote.jobs.data import JobDoc
 
-    db_dict = _get_job_doc_dict(resources)
+    # Make a copy to avoid in place modification
+    db_dict = _get_job_doc_dict(deepcopy(resources))
     assert db_dict["resources"] == resources
 
     job_doc = JobDoc.model_validate(db_dict)
