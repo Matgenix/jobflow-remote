@@ -4271,6 +4271,47 @@ class JobController:
 
         return out
 
+    def count_jobs_states_per_worker(
+        self, states: list[JobState]
+    ) -> dict[str, dict[JobState, int]]:
+        """
+        Count the number of jobs in each of the given states, for each worker.
+
+        A single query reads the jobs in the given states once, whatever the
+        number of workers. This is faster than calling ``count_jobs_states``
+        or ``count_jobs`` for each worker. Pass only the states needed.
+
+        Parameters
+        ----------
+        states
+            List of JobState to count.
+
+        Returns
+        -------
+        dict[str, dict[JobState, int]]
+            For each worker with at least one job in the given states, the
+            number of its jobs in each of them, 0 included. Jobs without a
+            worker are not counted.
+        """
+        pipeline = [
+            {"$match": {"state": {"$in": [s.value for s in states]}}},
+            {
+                "$group": {
+                    "_id": {"worker": "$worker", "state": "$state"},
+                    "count": {"$sum": 1},
+                }
+            },
+        ]
+        out: dict[str, dict[JobState, int]] = {}
+        for r in self.jobs.aggregate(pipeline):
+            worker = r["_id"].get("worker")
+            if worker is None:
+                continue
+            worker_counts = out.setdefault(worker, dict.fromkeys(states, 0))
+            worker_counts[JobState(r["_id"]["state"])] = r["count"]
+
+        return out
+
     def count_flows_states(self, states: list[FlowState]) -> dict[FlowState, int]:
         """
         Count the number of flows in each of the given states.

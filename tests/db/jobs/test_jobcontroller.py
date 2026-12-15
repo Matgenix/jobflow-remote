@@ -1925,6 +1925,47 @@ def test_count_states(job_controller):
     assert flows_states[FlowState.RUNNING] == 1
 
 
+def test_count_jobs_states_per_worker(job_controller, two_flows_four_jobs) -> None:
+    from jobflow_remote.jobs.state import JobState
+
+    ready, waiting, failed = JobState.READY, JobState.WAITING, JobState.FAILED
+    db_ids = sorted(d["db_id"] for d in job_controller.jobs.find({}, {"db_id": 1}))
+    workers_states = [
+        ("test_local_worker", ready),
+        ("test_local_worker", waiting),
+        ("test_local_worker_2", ready),
+        ("test_local_worker_2", failed),
+    ]
+    for db_id, (worker, state) in zip(db_ids, workers_states, strict=True):
+        job_controller.jobs.update_one(
+            {"db_id": db_id}, {"$set": {"worker": worker, "state": state.value}}
+        )
+
+    states = [ready, failed]
+    counts = job_controller.count_jobs_states_per_worker(states)
+    assert counts == {
+        "test_local_worker": {ready: 1, failed: 0},
+        "test_local_worker_2": {ready: 1, failed: 1},
+    }
+    for worker, worker_counts in counts.items():
+        assert worker_counts == job_controller.count_jobs_states(states, worker=worker)
+
+    # a worker without jobs in the given states is absent
+    assert job_controller.count_jobs_states_per_worker([waiting]) == {
+        "test_local_worker": {waiting: 1}
+    }
+    assert job_controller.count_jobs_states_per_worker([JobState.COMPLETED]) == {}
+
+    # a job without a worker is not counted
+    job_controller.jobs.update_one(
+        {"db_id": db_ids[1]}, {"$set": {"worker": None, "state": ready.value}}
+    )
+    assert job_controller.count_jobs_states_per_worker([ready]) == {
+        "test_local_worker": {ready: 1},
+        "test_local_worker_2": {ready: 1},
+    }
+
+
 def test_get_trends(job_controller, one_job):
     from datetime import datetime, timezone
 
