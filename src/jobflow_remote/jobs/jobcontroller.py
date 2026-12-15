@@ -1781,7 +1781,9 @@ class JobController:
                     f"Job in state {doc['state']}. The action cannot be performed"
                 )
             values = dict(values)
-            # values["updated_on"] = datetime.now(timezone.utc)
+            # updated_on is not set here: it marks the changes of state, and
+            # this method also sets other properties (e.g. the worker). The
+            # callers changing the state add it to the values.
             lock.update_on_release = (
                 [{"$set": values}] if use_pipeline else {"$set": values}
             )
@@ -1925,6 +1927,7 @@ class JobController:
             "remote.queue_state": None,
             "remote.error": None,
             "error": None,
+            "updated_on": datetime.now(timezone.utc),
         }
         return self.set_job_doc_properties(
             values=values,
@@ -2324,7 +2327,10 @@ class JobController:
                 updated_states=updated_states,
             )
             job_lock.update_on_release = {
-                "$set": {"state": JobState.USER_STOPPED.value}
+                "$set": {
+                    "state": JobState.USER_STOPPED.value,
+                    "updated_on": datetime.now(timezone.utc),
+                }
             }
             return_doc = job_lock.locked_document
 
@@ -2383,7 +2389,12 @@ class JobController:
                 flow_uuid=flow_doc["uuid"],
                 updated_states=updated_states,
             )
-            job_lock.update_on_release = {"$set": {"state": JobState.PAUSED.value}}
+            job_lock.update_on_release = {
+                "$set": {
+                    "state": JobState.PAUSED.value,
+                    "updated_on": datetime.now(timezone.utc),
+                }
+            }
             return_doc = job_lock.locked_document
 
             return return_doc["db_id"]
@@ -2529,7 +2540,12 @@ class JobController:
                 flow_uuid=flow_lock.locked_document["uuid"],
                 updated_states=updated_states,
             )
-            job_lock.update_on_release = {"$set": {"state": final_state.value}}
+            job_lock.update_on_release = {
+                "$set": {
+                    "state": final_state.value,
+                    "updated_on": datetime.now(timezone.utc),
+                }
+            }
             return job_lock.locked_document["db_id"]
 
     def _resume_job_locked(self, job_doc) -> JobState:
@@ -2677,7 +2693,12 @@ class JobController:
                     if JobState(job_doc_dict["state"]) not in RESUMABLE_STATES:
                         continue
                     final_state = self._resume_job_locked(job_doc_dict)
-                    job_lock.update_on_release = {"$set": {"state": final_state.value}}
+                    job_lock.update_on_release = {
+                        "$set": {
+                            "state": final_state.value,
+                            "updated_on": datetime.now(timezone.utc),
+                        }
+                    }
                     n_updated_jobs += 1
 
             # no need for updated states, since all the Jobs have been already updated separately
@@ -5034,7 +5055,12 @@ class JobController:
                 "state": {"$in": [JobState.WAITING.value, JobState.READY.value]},
                 "lock_id": None,
             },
-            {"$set": {"state": JobState.STOPPED.value}},
+            {
+                "$set": {
+                    "state": JobState.STOPPED.value,
+                    "updated_on": datetime.now(timezone.utc),
+                }
+            },
         )
         return result.modified_count
 
@@ -5073,7 +5099,12 @@ class JobController:
                 "state": {"$in": [JobState.WAITING.value, JobState.READY.value]},
                 "lock_id": None,
             },
-            {"$set": {"state": JobState.STOPPED.value}},
+            {
+                "$set": {
+                    "state": JobState.STOPPED.value,
+                    "updated_on": datetime.now(timezone.utc),
+                }
+            },
         )
         return result.modified_count
 

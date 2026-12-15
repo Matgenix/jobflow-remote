@@ -1198,6 +1198,62 @@ def test_resume_flow_accepted_states(job_controller, one_job) -> None:
     assert accepted == set(RESUMABLE_FLOW_STATES)
 
 
+def test_state_changes_set_updated_on(job_controller, two_flows_four_jobs) -> None:
+    """Each change of state of a Job sets its updated_on, its run properties do not."""
+    from datetime import datetime
+
+    from jobflow_remote.jobs.state import JobState
+
+    flow, other_flow = two_flows_four_jobs
+    # the parent is READY, the child WAITING
+    parent, child = flow.jobs
+    old = datetime(2020, 1, 1)
+
+    def reset_updated_on() -> None:
+        job_controller.jobs.update_many({}, {"$set": {"updated_on": old}})
+
+    def updated(job) -> bool:
+        return job_controller.get_job_info(job_id=job.uuid).updated_on > old
+
+    reset_updated_on()
+    job_controller.set_job_run_properties(priority=5)
+    assert not any(updated(j) for j in flow.jobs + other_flow.jobs)
+
+    reset_updated_on()
+    job_controller.pause_job(job_id=parent.uuid)
+    assert updated(parent)
+    assert not updated(child)
+
+    reset_updated_on()
+    job_controller.resume_job(job_id=parent.uuid)
+    assert updated(parent)
+
+    reset_updated_on()
+    job_controller.stop_job(job_id=parent.uuid)
+    assert updated(parent)
+
+    reset_updated_on()
+    job_controller.set_job_state(JobState.READY, job_id=parent.uuid)
+    assert updated(parent)
+
+    job_controller.pause_job(job_id=parent.uuid)
+    job_controller.pause_job(job_id=child.uuid)
+    reset_updated_on()
+    assert job_controller.resume_flow(flow_id=flow.uuid) == 2
+    assert updated(parent)
+    assert updated(child)
+
+    # the runner stops the children of a failed job, or a whole flow
+    reset_updated_on()
+    assert job_controller.stop_children(parent.uuid) == 1
+    assert updated(child)
+    assert not updated(parent)
+
+    reset_updated_on()
+    assert job_controller.stop_jobflow(flow_uuid=other_flow.uuid) == 2
+    assert all(updated(j) for j in other_flow.jobs)
+
+
 def test_unlock_jobs(job_controller, one_job) -> None:
     j = one_job.jobs[0]
     # catch the warning coming from MongoLock

@@ -195,6 +195,7 @@ class JobInfo(BaseModel):
     name: str
     state: JobState
     created_on: datetime
+    # last change of state or action of the Runner, not of the run properties
     updated_on: datetime
     remote: RemoteInfo = RemoteInfo()
     parents: list[str] | None = None
@@ -325,6 +326,7 @@ class JobDoc(BaseModel):
     start_time: datetime | None = None
     end_time: datetime | None = None
     created_on: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+    # last change of state or action of the Runner, not of the run properties
     updated_on: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
     priority: int = 0
     exec_config: ExecutionConfig | str | None = None
