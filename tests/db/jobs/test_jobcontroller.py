@@ -1695,10 +1695,19 @@ def test_indexes(job_controller, one_job):
     # uuid alone is served by the prefix of the compound (uuid, index) index
     assert "uuid_1" not in job_indexes
     assert "uuid_1_index_1" in job_indexes
+    # updated_on alone is served by the prefix of (updated_on, state)
+    assert "updated_on_1" not in job_indexes
+    assert "updated_on_1_state_1" in job_indexes
+    assert "state_1_priority_-1_created_on_1" in job_indexes
+    # state alone is served by the prefix of (state, remote.retry_time_limit)
+    assert "state_1" not in job_indexes
+    assert "state_1_remote.retry_time_limit_1" in job_indexes
 
     flow_indexes = job_controller.flows.index_information()
     assert len(flow_indexes) == 8
     assert "created_on_1" in flow_indexes
+    assert "updated_on_1" not in flow_indexes
+    assert "updated_on_1_state_1" in flow_indexes
 
     job_controller.create_indexes(
         [[("xxx", pymongo.DESCENDING), ("yyy", pymongo.ASCENDING)]],

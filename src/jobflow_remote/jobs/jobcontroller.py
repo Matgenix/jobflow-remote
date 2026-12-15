@@ -3833,15 +3833,28 @@ class JobController:
         # serves the queries on uuid through its prefix.
         job_indexes = [
             "index",
-            "state",
-            "updated_on",
+            # serves the queries on updated_on alone through its prefix. With
+            # state, the trends (count_states_by_update_time) are read from the
+            # index alone, without the documents.
+            [("updated_on", pymongo.ASCENDING), ("state", pymongo.ASCENDING)],
             "created_on",
             "job.name",
             "worker",
             # used to fetch the Jobs of a Flow (e.g. in update_flow_state)
             "job.hosts",
             [("priority", pymongo.DESCENDING)],
+            # also serves the queries on state alone through its prefix, with
+            # the same size as an index on state alone (retry_time_limit is
+            # mostly null): no index on state alone.
             ["state", "remote.retry_time_limit"],
+            # the Runner selects the next Job to check out or advance by state,
+            # sorted by priority and creation: without this index all the Jobs
+            # in those states are read and sorted at each selection.
+            [
+                ("state", pymongo.ASCENDING),
+                ("priority", pymongo.DESCENDING),
+                ("created_on", pymongo.ASCENDING),
+            ],
         ]
         for f in job_indexes:
             self.jobs.create_index(f, background=background)
@@ -3854,14 +3867,15 @@ class JobController:
         flow_indexes = [
             "name",
             "state",
-            "updated_on",
+            # as for the Jobs: also serves the trends from the index alone
+            [("updated_on", pymongo.ASCENDING), ("state", pymongo.ASCENDING)],
             "created_on",
             "ids",
             "jobs",
         ]
 
-        for idx in flow_indexes:
-            self.flows.create_index(idx, background=background)
+        for f in flow_indexes:
+            self.flows.create_index(f, background=background)
 
         if flow_custom_indexes:
             for idx in flow_custom_indexes:
