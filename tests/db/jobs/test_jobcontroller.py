@@ -1923,6 +1923,168 @@ def test_get_trends(job_controller, one_job):
     assert flow_trends[now.strftime("%Y-%m-%d")][FlowState.COMPLETED] == 0
 
 
+def _set_jobs_updates(job_controller, updates) -> None:
+    # assign (updated_on, state) of each item in updates to one of the jobs
+    db_ids = sorted(d["db_id"] for d in job_controller.jobs.find({}, {"db_id": 1}))
+    assert len(db_ids) >= len(updates)
+    for db_id, (updated_on, state) in zip(db_ids, updates, strict=False):
+        job_controller.jobs.update_one(
+            {"db_id": db_id},
+            {"$set": {"updated_on": updated_on, "state": state.value}},
+        )
+
+
+def test_count_states_by_update_time(job_controller, two_flows_four_jobs) -> None:
+    from datetime import datetime, timedelta, timezone
+
+    from jobflow_remote.jobs.state import FlowState, JobState
+
+    hour = timedelta(hours=1)
+    ms = timedelta(milliseconds=1)
+    t0 = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    bounds = [t0, t0 + hour, t0 + 2 * hour, t0 + 3 * hour]
+    _set_jobs_updates(
+        job_controller,
+        [
+            # just before the first bound: not counted
+            (t0 - ms, JobState.COMPLETED),
+            # just before the second bound: in the first interval
+            (t0 + hour - ms, JobState.FAILED),
+            # at the second bound: in the interval that starts there
+            (t0 + hour, JobState.COMPLETED),
+            # at the last bound: not counted
+            (t0 + 3 * hour, JobState.COMPLETED),
+        ],
+    )
+    states = [JobState.COMPLETED, JobState.FAILED]
+    expected = [
+        {JobState.COMPLETED: 0, JobState.FAILED: 1},
+        {JobState.COMPLETED: 1, JobState.FAILED: 0},
+        {JobState.COMPLETED: 0, JobState.FAILED: 0},
+    ]
+    assert job_controller.count_states_by_update_time(states, bounds) == expected
+
+    # a state that is not asked is not counted
+    assert job_controller.count_states_by_update_time([JobState.FAILED], bounds) == [
+        {JobState.FAILED: 1},
+        {JobState.FAILED: 0},
+        {JobState.FAILED: 0},
+    ]
+
+    # the same bounds as naive local times, and with microseconds, which the
+    # DB truncates
+    local_bounds = [b.astimezone().replace(tzinfo=None) for b in bounds]
+    assert job_controller.count_states_by_update_time(states, local_bounds) == expected
+    us_bounds = [b + timedelta(microseconds=500) for b in bounds]
+    assert job_controller.count_states_by_update_time(states, us_bounds) == expected
+
+    # FlowStates count the flows
+    flow_uuids = sorted(d["uuid"] for d in job_controller.flows.find({}, {"uuid": 1}))
+    job_controller.flows.update_one(
+        {"uuid": flow_uuids[0]},
+        {"$set": {"updated_on": t0 + 2 * hour, "state": FlowState.COMPLETED.value}},
+    )
+    assert job_controller.count_states_by_update_time(
+        [FlowState.COMPLETED], bounds
+    ) == [{FlowState.COMPLETED: 0}, {FlowState.COMPLETED: 0}, {FlowState.COMPLETED: 1}]
+
+    with pytest.raises(TypeError, match="Wrong type of state passed"):
+        job_controller.count_states_by_update_time(
+            [JobState.COMPLETED, FlowState.COMPLETED], bounds
+        )
+    with pytest.raises(ValueError, match="At least two bounds are needed"):
+        job_controller.count_states_by_update_time(states, [t0])
+    with pytest.raises(ValueError, match="strictly increasing"):
+        job_controller.count_states_by_update_time(states, [t0, t0 + hour, t0])
+
+
+def test_get_trends_daylight_saving_time(job_controller, two_flows_four_jobs) -> None:
+    from datetime import datetime, timedelta, timezone
+
+    from jobflow_remote.jobs.state import JobState
+
+    completed = JobState.COMPLETED
+    utc = timezone.utc
+    # now is in winter time in Rome
+    now = datetime(2025, 12, 15, 12, tzinfo=utc)
+
+    # each day is a day in Rome, whether in summer or winter time
+    _set_jobs_updates(
+        job_controller,
+        [
+            # 00:30 on 2 July in Rome, in summer time
+            (datetime(2025, 7, 1, 22, 30, tzinfo=utc), completed),
+            # 23:30 on 1 December in Rome, in winter time
+            (datetime(2025, 12, 1, 22, 30, tzinfo=utc), completed),
+            (datetime(2020, 1, 1, tzinfo=utc), completed),
+            (datetime(2020, 1, 1, tzinfo=utc), completed),
+        ],
+    )
+    trends = job_controller.get_trends(
+        [completed],
+        interval="days",
+        num_intervals=200,
+        interval_timezone="Europe/Rome",
+        now=now,
+    )
+    assert len(trends) == 200
+    assert list(trends) == sorted(trends)
+    assert list(trends)[-1] == "2025-12-15"
+    assert trends["2025-07-02"][completed] == 1
+    assert trends["2025-12-01"][completed] == 1
+    assert sum(c[completed] for c in trends.values()) == 2
+
+    # a weekly window that starts in summer time, with a job updated in its
+    # first hour: it used to raise a KeyError. 30 weeks start on Monday 26 May
+    # 2025, at 00:00 in Rome (22:00 UTC the day before).
+    window_start = datetime(2025, 5, 25, 22, tzinfo=utc)
+    _set_jobs_updates(
+        job_controller,
+        [
+            (window_start + timedelta(minutes=30), completed),
+            (window_start - timedelta(minutes=30), completed),
+        ],
+    )
+    trends = job_controller.get_trends(
+        [completed],
+        interval="weeks",
+        num_intervals=30,
+        interval_timezone="Europe/Rome",
+        now=now,
+    )
+    assert len(trends) == 30
+    assert list(trends) == sorted(trends)
+    assert next(iter(trends)) == "2025-22"
+    assert list(trends)[-1] == "2025-51"
+    assert trends["2025-22"][completed] == 1
+    assert sum(c[completed] for c in trends.values()) == 1
+
+    # on the night when the clocks go back (26 October 2025), the two hours
+    # from 02:00 to 03:00 in Rome share their label. Now is 03:30 in Rome.
+    now = datetime(2025, 10, 26, 2, 30, tzinfo=utc)
+    _set_jobs_updates(
+        job_controller,
+        [
+            # 02:30 in Rome, in summer time
+            (datetime(2025, 10, 26, 0, 30, tzinfo=utc), completed),
+            # 02:30 in Rome, in winter time
+            (datetime(2025, 10, 26, 1, 30, tzinfo=utc), completed),
+        ],
+    )
+    trends = job_controller.get_trends(
+        [completed],
+        interval="hours",
+        num_intervals=4,
+        interval_timezone="Europe/Rome",
+        now=now,
+    )
+    assert trends == {
+        "2025-10-26 01": {completed: 0},
+        "2025-10-26 02": {completed: 2},
+        "2025-10-26 03": {completed: 0},
+    }
+
+
 def test_running_runner(job_controller, daemon_manager, wait_daemon_started):
     from jobflow_remote.utils.db import LockedDocumentError, MissingDocumentError
 

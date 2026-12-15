@@ -12,6 +12,7 @@ from contextlib import ExitStack
 from contextvars import ContextVar
 from datetime import datetime, timedelta, timezone
 from functools import cached_property
+from itertools import pairwise
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
@@ -73,8 +74,7 @@ from jobflow_remote.remote.queue import QueueManager
 from jobflow_remote.utils.data import (
     check_valid_uuid,
     deep_merge_dict,
-    get_past_time_rounded,
-    get_utc_offset,
+    get_trend_bounds,
 )
 from jobflow_remote.utils.db import (
     FlowLockedError,
@@ -198,6 +198,44 @@ def _merge_custom_query(query: dict, custom_query: dict | None) -> dict:
         )
 
     return query | custom_query
+
+
+def _get_interval_index_expression(
+    bounds: Sequence[datetime], start: int, end: int
+) -> dict | int:
+    """
+    Get an aggregation expression giving the interval that contains updated_on.
+
+    The document must be known to be between bounds[start] (included) and
+    bounds[end] (excluded). The expression bisects the bounds with nested $cond,
+    so that each document is compared with about log2(end - start) of them.
+
+    Parameters
+    ----------
+    bounds
+        Strictly increasing times: interval i goes from bounds[i] (included)
+        to bounds[i + 1] (excluded).
+    start
+        The index of the first interval to consider.
+    end
+        The index of the last interval to consider, plus one.
+
+    Returns
+    -------
+    dict | int
+        The expression, evaluating to the index of the interval. Just the
+        index if a single interval is considered.
+    """
+    if end - start == 1:
+        return start
+    middle = (start + end) // 2
+    return {
+        "$cond": [
+            {"$lt": ["$updated_on", bounds[middle]]},
+            _get_interval_index_expression(bounds, start, middle),
+            _get_interval_index_expression(bounds, middle, end),
+        ]
+    }
 
 
 # The list collecting the failed cancellations of the processes in the queue,
@@ -4254,15 +4292,88 @@ class JobController:
         """
         return sorted(w for w in self.jobs.distinct("worker") if w is not None)
 
+    def count_states_by_update_time(
+        self,
+        states: Sequence[JobState | FlowState],
+        bounds: Sequence[datetime],
+    ) -> list[dict[JobState | FlowState, int]]:
+        """
+        Count the Jobs or Flows in each state, by the time of their last update.
+
+        Parameters
+        ----------
+        states
+            The states to count. JobStates count the Jobs, FlowStates count the
+            Flows: the two cannot be mixed.
+        bounds
+            Increasing times: interval i holds the Jobs or Flows whose
+            ``updated_on`` is from bounds[i] (included) to bounds[i + 1]
+            (excluded). A naive datetime is taken as local time, as for the
+            ``start_date`` and ``end_date`` filters. See ``get_trend_bounds`` in
+            ``jobflow_remote.utils.data`` for the bounds of the usual intervals.
+
+        Returns
+        -------
+        list[dict[JobState | FlowState, int]]
+            For each of the len(bounds) - 1 intervals, in order, the number of
+            Jobs or Flows in each of the states, 0 included.
+        """
+        if all(isinstance(s, JobState) for s in states):
+            collection = self.jobs
+        elif all(isinstance(s, FlowState) for s in states):
+            collection = self.flows
+        else:
+            raise TypeError(f"Wrong type of state passed: {states}")
+
+        utc_bounds = [bound.astimezone(timezone.utc) for bound in bounds]
+        if len(utc_bounds) < 2:
+            raise ValueError("At least two bounds are needed")
+        if any(b1 >= b2 for b1, b2 in pairwise(utc_bounds)):
+            raise ValueError("The bounds should be strictly increasing")
+
+        pipeline = [
+            {
+                "$match": {
+                    "updated_on": {"$gte": utc_bounds[0], "$lt": utc_bounds[-1]},
+                    "state": {"$in": [state.value for state in states]},
+                }
+            },
+            {
+                # grouped by the index of the interval containing updated_on.
+                # Empty intervals are not returned.
+                "$group": {
+                    "_id": _get_interval_index_expression(
+                        utc_bounds, 0, len(utc_bounds) - 1
+                    ),
+                    **{
+                        state.value: {
+                            "$sum": {"$cond": [{"$eq": ["$state", state.value]}, 1, 0]}
+                        }
+                        for state in states
+                    },
+                }
+            },
+        ]
+
+        counts = [dict.fromkeys(states, 0) for _ in range(len(utc_bounds) - 1)]
+        for doc in collection.aggregate(pipeline):
+            counts[doc["_id"]] = {state: doc[state.value] for state in states}
+        return counts
+
     def get_trends(
         self,
         states: Sequence[JobState | FlowState],
         interval: str = "days",
         num_intervals: int | None = None,
         interval_timezone: str = "UTC",
+        now: datetime | None = None,
     ) -> dict[str, dict[JobState | FlowState, int]]:
         """
-        Generates a pipeline to retrieve trends of job states over time for the given interval.
+        Count the Jobs or Flows in each state, by the interval of their last update.
+
+        The intervals are the latest hours, days, weeks, months or years in the
+        time zone, following its rules date by date (e.g. for daylight saving
+        time). See ``get_trend_bounds`` in ``jobflow_remote.utils.data``.
 
         Parameters
         ----------
@@ -4271,114 +4382,70 @@ class JobController:
         interval
             One of 'hours', 'days', 'weeks', 'months', or 'years' to define the grouping period.
         num_intervals
-            The number of intervals to consider. If not provided, it will be set to a default
-            value based on the interval.
+            The number of intervals to consider, the last one containing now.
+            If not provided, it will be set to a default value based on the
+            interval.
         interval_timezone
-            The timezone to use for the date aggregation.
+            The time zone of the intervals, as accepted by dateutil's ``gettz``:
+            e.g. a name ("Europe/Rome") or an abbreviation of the time zone of
+            the local machine ("CET").
+        now
+            The reference time, in the last interval. A naive datetime is taken
+            as local time. If None, the current time.
 
         Returns
         -------
         dict[str, dict[JobState | FlowState, int]]
-            A dictionary with the date in the local timezone as key, and another dictionary as value.
-            The inner dictionary contains the state as key and the number of jobs in that state as value.
+            A dictionary with the start of each interval in the time zone as key,
+            in chronological order: "%Y-%m-%d %H" for hours, "%Y-%m-%d" for days,
+            the ISO year and week for weeks (e.g. "2026-05"), "%Y-%m" for months
+            and "%Y" for years. The values are dictionaries with the state as key and
+            the number of Jobs or Flows in that state as value. On the night
+            when the clocks go back, the two hours with the same label are
+            counted together, so there is one interval less.
         """
+        default_num_intervals = {
+            "hours": 12,
+            "days": 7,
+            "weeks": 4,
+            "months": 12,
+            "years": 3,
+        }
+        if interval not in default_num_intervals:
+            raise ValueError(
+                f"Unknown interval {interval!r}. Use one of: {', '.join(default_num_intervals)}"
+            )
+        num_intervals = num_intervals or default_num_intervals[interval]
 
-        tz = gettz(interval_timezone)
-        utc_now = datetime.now(timezone.utc)
-        tznow = utc_now.astimezone(tz)
-        num_intervals = (
-            num_intervals
-            or {"hours": 12, "days": 7, "weeks": 4, "months": 12, "years": 3}[interval]
+        bounds = get_trend_bounds(
+            interval=interval,
+            num_intervals=num_intervals,
+            interval_timezone=interval_timezone,
+            now=now,
         )
+        counts = self.count_states_by_update_time(states=states, bounds=bounds)
 
-        # Map the interval to a MongoDB date format
-        date_format = {
+        label_formats = {
             "hours": "%Y-%m-%d %H",
             "days": "%Y-%m-%d",
-            "weeks": "%Y-%m-%d",  # use days and group by week in python
             "months": "%Y-%m",
             "years": "%Y",
-        }[interval]
-
-        start = get_past_time_rounded(
-            interval=interval, num_intervals=num_intervals, reference=tznow
-        )
-        start.replace(tzinfo=tz)
-        start_utc = start.astimezone(timezone.utc)
-
-        date_to_string = {"format": date_format, "date": "$updated_on"}
-        if interval_timezone != "UTC":
-            date_to_string["timezone"] = get_utc_offset(interval_timezone)
-        pipeline = [
-            {"$match": {"updated_on": {"$gte": start_utc}}},
-            {
-                "$group": {
-                    "_id": {"$dateToString": date_to_string},
-                    **{
-                        state.value.lower(): {
-                            "$sum": {"$cond": [{"$eq": ["$state", state.value]}, 1, 0]}
-                        }
-                        for state in states
-                    },
-                }
-            },
-            {"$sort": {"_id": 1}},
-        ]
-
-        if isinstance(states[0], JobState):
-            collection = self.jobs
-            state_cls: type = JobState
-        elif isinstance(states[0], FlowState):
-            collection = self.flows
-            state_cls = FlowState
-        else:
-            raise TypeError(f"Wrong type of state passed: {states}")
-
-        results = list(collection.aggregate(pipeline))
-
-        # MongoDB uses an approach in grouping by weeks that may lead to
-        # more intervals than those specified, based on the number of
-        # weeks. To avoid inconsistencies "weeks" are handled separately:
-        # jobs are grouped by day in the query and regrouped by week
-        # using the ISO calendar convention
-        result_dict = {}
-        if interval == "weeks":
-            # first prepare the full dictionary with all the expected values
-            for i in range(1, num_intervals + 1):
-                # Calculate the expected date rounded to the interval
-                expected_date = get_past_time_rounded(
-                    interval=interval, num_intervals=i, reference=tznow
-                )
-
-                # Convert expected_date to ISO year-week (as a string)
-                iso_year, iso_week, _ = expected_date.isocalendar()
-                iso_id = f"{iso_year}-{iso_week:02d}"
-
-                # Fill result_dict with zero counts
-                result_dict[iso_id] = {state: 0 for state in states}
-
-            # add the number for each day in the corresponding week
-            for entry in results:
-                raw_date = datetime.strptime(entry["_id"], "%Y-%m-%d")
-                iso_year, iso_week, _ = raw_date.isocalendar()
-                iso_id = f"{iso_year}-{iso_week:02d}"
-
-                for state, count in entry.items():
-                    if state != "_id":
-                        result_dict[iso_id][state_cls(state.upper())] += count
-
-        else:
-            for r in results:
-                result_dict[r["_id"]] = {
-                    state_cls(s.upper()): n for s, n in r.items() if s != "_id"
-                }
-
-            for i in range(1, num_intervals + 1):
-                expected_date_str = get_past_time_rounded(
-                    interval=interval, num_intervals=i, reference=tznow
-                ).strftime(date_format)
-                if expected_date_str not in result_dict:
-                    result_dict[expected_date_str] = {state: 0 for state in states}
+        }
+        tz = gettz(interval_timezone)
+        result_dict: dict[str, dict[JobState | FlowState, int]] = {}
+        for start, interval_counts in zip(bounds[:-1], counts, strict=True):
+            local_start = start.astimezone(tz)
+            if interval == "weeks":
+                iso_year, iso_week, _ = local_start.isocalendar()
+                label = f"{iso_year}-{iso_week:02d}"
+            else:
+                label = local_start.strftime(label_formats[interval])
+            if label in result_dict:
+                # the hour repeated when the clocks go back
+                for state, count in interval_counts.items():
+                    result_dict[label][state] += count
+            else:
+                result_dict[label] = interval_counts
 
         return result_dict
 
