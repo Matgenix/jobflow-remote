@@ -18,6 +18,7 @@ def _check_running_runner_doc(job_controller, runner_info):
 
 @pytest.fixture()
 def pid_file(daemon_manager):
+    daemon_manager.pid_filepath.parent.mkdir(parents=True, exist_ok=True)
     daemon_manager.pid_filepath.touch(exist_ok=True)
     yield daemon_manager.pid_filepath
     daemon_manager.pid_filepath.unlink(missing_ok=True)
@@ -408,6 +409,33 @@ def test_get_running_runner_differences(
     with daemon_manager.lock_runner_doc():
         running_runner = job_controller.get_running_runner()
         assert daemon_manager.get_running_runner_differences(running_runner) == []
+
+
+def test_stale_pid_file_inaccessible_process(
+    daemon_manager, pid_file, monkeypatch, caplog
+) -> None:
+    # A stale pid file, whose pid now belongs to a process of another user
+    # that cannot be inspected (e.g. on macOS), is not a running supervisord.
+    import psutil
+
+    from jobflow_remote.jobs.daemon import DaemonStatus
+
+    class InaccessibleProcess:
+        def __init__(self, pid=None) -> None:
+            self.pid = pid
+
+        def cmdline(self):
+            raise psutil.AccessDenied(self.pid)
+
+        def username(self):
+            raise psutil.AccessDenied(self.pid)
+
+    pid_file.write_text("12345")
+    monkeypatch.setattr(psutil, "Process", InaccessibleProcess)
+
+    assert not daemon_manager.check_supervisord_process()
+    assert daemon_manager.check_status() == DaemonStatus.SHUT_DOWN
+    assert "pid 12345 belongs to a process that cannot be accessed" in caplog.text
 
 
 def test_stop_restart_diff(daemon_manager, caplog, wait_daemon_started):
