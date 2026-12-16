@@ -212,13 +212,12 @@ def _stop_runners(
                 out_console.print(msg, style="yellow")
 
         # The backend leaves the running runner document untouched if it does not
-        # match the local runner. Check the DB to suggest how to clean it.
+        # match the local runner (with --skip-doc, or when shutting down a local
+        # daemon without active processes). A successful action always clears a
+        # matching document, so a document still present did not match.
+        # Check the DB to suggest how to clean it.
         jc = get_job_controller()
-        if (
-            action_result
-            and not enforce_runner_doc
-            and jc.get_running_runner() not in (None, "NO_DOCUMENT")
-        ):
+        if action_result and jc.get_running_runner() not in (None, "NO_DOCUMENT"):
             err_console.print(
                 "The running runner document in the DB does not match the local runner "
                 "and was left untouched. Run `jf runner info` to check it and, if you "

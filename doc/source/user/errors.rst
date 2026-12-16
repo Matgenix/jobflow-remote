@@ -423,3 +423,9 @@ logs can be found in the ``~/.jfremote/PROJECT_NAME/log`` directory. The ``runne
 contain the log message produced by the python ``Runner`` object. This is more likely
 to contain information concerning errors related to the code. The ``supervisord.log``
 is instead the log produced by supervisord, that manages the daemon processes.
+
+The ``processes`` subfolder contains the standard output (``.out`` files) and the
+standard error (``.err`` files) of each daemon process. The standard output mostly
+duplicates the content of ``runner.log``, but the ``.err`` files may contain errors that
+prevent a Runner process from starting (e.g. an invalid project configuration) and that
+cannot be written to ``runner.log``.
