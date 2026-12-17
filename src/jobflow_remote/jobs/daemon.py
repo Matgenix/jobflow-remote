@@ -39,6 +39,18 @@ logger = logging.getLogger(__name__)
 DAEMON_IDENTIFIER_PREFIX = "jfr-"
 
 
+#: The fields of the running runner's information in the DB that tell whether
+#: it was started from this machine, by this user, for this project and from
+#: this folder. The MAC address is left out on purpose: it may change on the
+#: same machine (several network devices, cloud VMs).
+RUNNER_IDENTITY_FIELDS: tuple[str, ...] = (
+    "hostname",
+    "project_name",
+    "user",
+    "daemon_dir",
+)
+
+
 supervisord_conf_str = """
 [unix_http_server]
 file=$sock_file
@@ -389,6 +401,13 @@ class DaemonManager:
                 )
                 running = False
         except psutil.NoSuchProcess:
+            running = False
+        except psutil.AccessDenied:
+            # Likely a stale pid file, whose pid now belongs to a process of
+            # another user: it cannot be the supervisord of this user.
+            logger.warning(
+                f"pid {pid} belongs to a process that cannot be accessed, likely of a different user"
+            )
             running = False
 
         # Here it used to delete the pid files in case they existed and running==False.
@@ -1138,7 +1157,9 @@ class DaemonManager:
         bool
             True if the daemon is restarted correctly, False otherwise.
         """
-        with self.lock_runner_doc(allow_missing=True) as lock:
+        # The runner document is required, as in start(): without it the
+        # runner would be stopped and then fail to start.
+        with self.lock_runner_doc() as lock:
             status = self.check_status()
             proceed, _ = self._check_runner_doc_on_stop(
                 lock.locked_document,
@@ -1310,6 +1331,119 @@ class DaemonManager:
             if a:
                 a.kill()
 
+    def _get_local_runner_identity(self) -> dict[str, str | None]:
+        """
+        Get the values of the fields in RUNNER_IDENTITY_FIELDS for this machine.
+
+        Neither the DB nor supervisord are accessed.
+
+        Returns
+        -------
+        dict
+            The local value of each field in RUNNER_IDENTITY_FIELDS.
+        """
+        return {
+            "hostname": socket.gethostname(),
+            "project_name": self.project.name,
+            "user": getpass.getuser(),
+            "daemon_dir": self.project.daemon_dir,
+        }
+
+    def get_running_runner_differences(
+        self, running_runner: dict, check_identifier: bool = False
+    ) -> list[str]:
+        """
+        Compare the information of a running runner from the DB with this machine.
+
+        The fields in RUNNER_IDENTITY_FIELDS are compared. Unlike
+        check_matching_runner, this does not lock the runner document in the DB,
+        so it can be called at any time, even while another process holds the lock.
+
+        If check_identifier is True and running_runner contains an identifier
+        of a supervisord process, the identifier of the supervisord process
+        active on this machine is compared first, as the commands acting on the
+        daemon (e.g. stop, kill) do:
+
+        - if they match, the runner is the local one and no difference is
+          returned, even if other fields differ (e.g. the hostname changed);
+        - if they differ, "daemon_identifier" is the first difference returned,
+          followed by those among RUNNER_IDENTITY_FIELDS;
+        - if the local identifier cannot be retrieved (e.g. supervisord is not
+          active on this machine), only the fields in RUNNER_IDENTITY_FIELDS
+          are compared.
+
+        Parameters
+        ----------
+        running_runner
+            The running runner's information, as returned by
+            ``JobController.get_running_runner()`` when a runner is recorded
+            (i.e. neither None nor "NO_DOCUMENT").
+        check_identifier
+            If True, also compare the identifier of the supervisord process.
+            This contacts the local supervisord process through its socket, if
+            present, but never raises if it cannot be reached. If False,
+            supervisord is not contacted.
+
+        Returns
+        -------
+        list[str]
+            The fields that differ, among those in RUNNER_IDENTITY_FIELDS and
+            in the same order, preceded by "daemon_identifier" if the identifiers
+            are compared and differ. A field missing from running_runner counts
+            as different. Empty if the runner is recorded for this machine, user,
+            project and folder, or for the supervisord process active on this
+            machine.
+        """
+        diffs, _ = self._get_running_runner_differences(
+            running_runner, check_identifier=check_identifier
+        )
+        return diffs
+
+    def _get_running_runner_differences(
+        self, running_runner: dict, check_identifier: bool
+    ) -> tuple[list[str], str | None]:
+        """
+        Compare the information of a running runner from the DB with this machine.
+
+        See get_running_runner_differences for the rules of the comparison.
+
+        Parameters
+        ----------
+        running_runner
+            The running runner's information from the DB.
+        check_identifier
+            If True, also compare the identifier of the supervisord process.
+
+        Returns
+        -------
+        tuple[list[str], str | None]
+            The fields that differ, as returned by get_running_runner_differences,
+            and the identifier of the local supervisord process. The identifier is
+            None if it was not compared, i.e. if check_identifier is False, if
+            running_runner has no identifier, or if the local one cannot be
+            retrieved.
+        """
+        # The identifier of the local supervisord is relevant only if one is in the DB.
+        local_identifier = None
+        if check_identifier and self._is_daemon_identifier(
+            running_runner.get("daemon_identifier")
+        ):
+            local_identifier = self.get_daemon_identifier()
+            if local_identifier == running_runner["daemon_identifier"]:
+                return [], local_identifier
+
+        local_data = self._get_local_runner_identity()
+        diffs = [
+            field
+            for field in RUNNER_IDENTITY_FIELDS
+            if running_runner.get(field) != local_data[field]
+        ]
+        # If both identifiers are available and differ, the runner in the DB is not
+        # the local one, even if all the other information matches.
+        if local_identifier:
+            diffs.insert(0, "daemon_identifier")
+        return diffs, local_identifier
+
     def _get_runner_info(self, daemon_identifier: str | None = None) -> dict:
         """
         Generate a dictionary with the information about the runner and
@@ -1327,7 +1461,6 @@ class DaemonManager:
         dict
             The information about the runner.
         """
-        user = getpass.getuser()
         # Note that this approach may give a different MAC address for the
         # same machine, if more than one network device is present (this
         # may also include local virtual machines). Consider replacing this
@@ -1348,11 +1481,8 @@ class DaemonManager:
                     break
         return {
             "processes_info": self.get_processes_info(),
-            "hostname": socket.gethostname(),
+            **self._get_local_runner_identity(),
             "mac_address": mac_address,
-            "user": user,
-            "daemon_dir": self.project.daemon_dir,
-            "project_name": self.project.name,
             "start_time": datetime.datetime.now(datetime.timezone.utc),
             "last_pinged": datetime.datetime.now(datetime.timezone.utc),
             "runner_options": self.project.runner.model_dump(mode="json"),
@@ -1452,32 +1582,16 @@ class DaemonManager:
 
         db_data = doc["running_runner"]
 
-        # The identifier of the local supervisord is relevant only if one is in the DB.
-        local_identifier = None
-        if self._is_daemon_identifier(db_data.get("daemon_identifier")):
-            local_identifier = self.get_daemon_identifier()
-            if local_identifier == db_data["daemon_identifier"]:
-                logger.info(
-                    "The DB reports that there is a running runner and it corresponds "
-                    "to the supervisord process active on this machine"
-                )
-                return [], None
+        diffs, local_identifier = self._get_running_runner_differences(
+            db_data, check_identifier=True
+        )
 
-        local_data = self._get_runner_info(daemon_identifier=local_identifier)
-        # not testing on the MAC address as it may change due to identifying
-        # different network devices on the same machine or changing in
-        # cloud VMs.
-        data_to_check = [
-            "hostname",
-            "project_name",
-            "user",
-            "daemon_dir",
-        ]
-        diffs = [d for d in data_to_check if local_data[d] != db_data[d]]
-        # If both identifiers are available and differ, the runner in the DB is not
-        # the local one, even if all the other information matches.
-        if local_identifier:
-            diffs.insert(0, "daemon_identifier")
+        if not diffs and local_identifier:
+            logger.info(
+                "The DB reports that there is a running runner and it corresponds "
+                "to the supervisord process active on this machine"
+            )
+            return [], None
 
         if not diffs:
             logger.info(
@@ -1485,6 +1599,10 @@ class DaemonManager:
             )
             return [], None
 
+        local_data = {
+            **self._get_local_runner_identity(),
+            "daemon_identifier": local_identifier,
+        }
         error = "A daemon runner process associated to this database may be already running.\n"
         helper_sentences = {
             "daemon_identifier": "managed by another supervisord process",
@@ -1495,7 +1613,7 @@ class DaemonManager:
         }
         for d in diffs:
             error += (
-                f"- It seems to be {helper_sentences[d]}: {db_data[d]}"
+                f"- It seems to be {helper_sentences[d]}: {db_data.get(d)}"
                 f" (current {local_data[d]})\n"
             )
         error += (

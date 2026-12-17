@@ -142,6 +142,9 @@ class JobsReport:
 
         # Worker utilization (number of jobs assigned to each worker)
         pipeline_worker_utilization = [
+            # sorting first lets MongoDB count from the worker index, without
+            # reading the documents
+            {"$sort": {"worker": 1}},
             {"$group": {"_id": "$worker", "count": {"$sum": 1}}},
             {"$sort": {"count": -1}},
         ]
