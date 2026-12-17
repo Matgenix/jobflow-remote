@@ -169,6 +169,7 @@ def test_runner_info_auxiliary(
     runner_info = job_controller.get_running_runner()
     for key in [
         "hostname",
+        "boot_id",
         "mac_address",
         "user",
         "daemon_dir",
@@ -274,20 +275,42 @@ def test_runner_different_machine(
     assert not daemon_manager.pid_filepath.exists()
 
 
+@pytest.mark.parametrize(
+    ("field", "different_value", "local_boot_id"),
+    [
+        ("hostname", "YYYYYYY", None),
+        ("boot_id", "boot-b", "boot-a"),
+        ("boot_id", "boot-b", None),
+        ("boot_id", None, "boot-a"),
+    ],
+    ids=["hostname", "different-boot", "missing-local-boot", "missing-db-boot"],
+)
 def test_runner_different_machine_skip_doc(
-    daemon_manager, job_controller, pid_file
+    daemon_manager,
+    job_controller,
+    pid_file,
+    monkeypatch,
+    field,
+    different_value,
+    local_boot_id,
 ) -> None:
     # Test that disabling the check on the running_runner document has no effect
-    # if no daemon is active on the current machine, even if only the hostname differs
+    # if no daemon is active on the current machine.
     from jobflow_remote.jobs.daemon import DaemonStatus, RunningDaemonError
 
+    monkeypatch.setattr(daemon_manager, "_get_boot_id", lambda: local_boot_id)
     runner_info = daemon_manager._get_runner_info()
-    runner_info["hostname"] = "YYYYYYY"
+    if different_value is None:
+        del runner_info[field]
+    else:
+        runner_info[field] = different_value
     job_controller.auxiliary.find_one_and_update(
         {"running_runner": {"$exists": True}}, {"$set": {"running_runner": runner_info}}
     )
 
     assert daemon_manager.check_status() == DaemonStatus.SHUT_DOWN
+    diffs, _ = daemon_manager._compare_running_runner({"running_runner": runner_info})
+    assert diffs == [field]
 
     for method in (daemon_manager.kill, daemon_manager.stop, daemon_manager.shut_down):
         with pytest.raises(

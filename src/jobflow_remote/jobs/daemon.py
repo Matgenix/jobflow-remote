@@ -8,6 +8,7 @@ import os
 import re
 import socket
 import subprocess
+import sys
 import time
 import uuid
 from enum import Enum
@@ -1310,6 +1311,29 @@ class DaemonManager:
             if a:
                 a.kill()
 
+    @staticmethod
+    def _get_boot_id() -> str | None:
+        """Return the operating system's boot ID when available."""
+        try:
+            if sys.platform == "linux":
+                path = Path("/proc/sys/kernel/random/boot_id")
+                return path.read_text(encoding="ascii").strip().lower() or None
+            if sys.platform == "darwin":
+                command = ["/usr/sbin/ioreg", "-r", "-d", "1", "-c", "IOPMrootDomain"]
+                result = subprocess.run(
+                    command,  # noqa: S603
+                    capture_output=True,
+                    check=True,
+                    text=True,
+                    timeout=2,
+                )
+                match = re.search(r'"BootSessionUUID"\s*=\s*"([^"]+)"', result.stdout)
+                if match:
+                    return match[1].lower()
+        except (OSError, UnicodeError, subprocess.SubprocessError):
+            return None
+        return None
+
     def _get_runner_info(self, daemon_identifier: str | None = None) -> dict:
         """
         Generate a dictionary with the information about the runner and
@@ -1357,6 +1381,7 @@ class DaemonManager:
             "last_pinged": datetime.datetime.now(datetime.timezone.utc),
             "runner_options": self.project.runner.model_dump(mode="json"),
             "daemon_identifier": daemon_identifier,
+            "boot_id": self._get_boot_id(),
         }
 
     def get_controller(self) -> Controller:
@@ -1434,7 +1459,8 @@ class DaemonManager:
         match the runner in the DB is the local one, regardless of the other
         information (e.g. the hostname may have changed). If they differ, the
         runner in the DB is a different one. Otherwise, the information about the
-        current machine is compared with the one in the DB.
+        current machine is compared with the one in the DB, including the boot ID
+        when either side has one.
 
         Parameters
         ----------
@@ -1450,7 +1476,7 @@ class DaemonManager:
         if not doc["running_runner"]:
             return [], None
 
-        db_data = doc["running_runner"]
+        db_data = {"boot_id": None, **doc["running_runner"]}
 
         # The identifier of the local supervisord is relevant only if one is in the DB.
         local_identifier = None
@@ -1473,6 +1499,8 @@ class DaemonManager:
             "user",
             "daemon_dir",
         ]
+        if db_data["boot_id"] or local_data["boot_id"]:
+            data_to_check.append("boot_id")
         diffs = [d for d in data_to_check if local_data[d] != db_data[d]]
         # If both identifiers are available and differ, the runner in the DB is not
         # the local one, even if all the other information matches.
@@ -1488,6 +1516,7 @@ class DaemonManager:
         error = "A daemon runner process associated to this database may be already running.\n"
         helper_sentences = {
             "daemon_identifier": "managed by another supervisord process",
+            "boot_id": "associated with a different or unknown boot session",
             "hostname": "active on another machine",
             "project_name": "associated to another Project",
             "user": "associated to another user",

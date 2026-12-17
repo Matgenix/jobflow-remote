@@ -115,7 +115,13 @@ recognized as the local one even if the **hostname of the machine changed** afte
 started (e.g. a laptop connected to a different network), and all the commands work
 as usual.
 
-If the identifier cannot be verified, the hostname is compared instead. This happens if:
+If the identifier cannot be verified, the Runner compares the hostname and other
+metadata. On Linux and macOS it also compares the boot ID when either side has one.
+A missing or different value on the other side counts as a mismatch. A reboot changes
+the boot ID. If an earlier boot left a stale record, use ``jf runner reset`` after
+verifying that the Runner has stopped.
+
+The identifier may be unavailable if:
 
 * the Runner was started with an older version of jobflow-remote, that did not assign
   the identifier. The identifier is assigned the next time supervisord is started;
