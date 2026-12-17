@@ -410,6 +410,25 @@ def test_get_running_runner_differences(
         running_runner = job_controller.get_running_runner()
         assert daemon_manager.get_running_runner_differences(running_runner) == []
 
+    # an identifier in the claim is ignored, unless asked for
+    from jobflow_remote.jobs.daemon import DaemonManager
+
+    claim = {
+        **runner_info,
+        "daemon_identifier": DaemonManager._generate_daemon_identifier(),
+    }
+    assert daemon_manager.get_running_runner_differences(claim) == []
+    # without a local supervisord the identifier cannot be verified and the
+    # fields are compared
+    assert (
+        daemon_manager.get_running_runner_differences(claim, check_identifier=True)
+        == []
+    )
+    claim["hostname"] = "XXXXXXX"
+    assert daemon_manager.get_running_runner_differences(
+        claim, check_identifier=True
+    ) == ["hostname"]
+
 
 def test_stale_pid_file_inaccessible_process(
     daemon_manager, pid_file, monkeypatch, caplog
@@ -675,6 +694,14 @@ def test_identifier_hostname_changed(
     _set_running_runner_doc(job_controller, runner_info)
 
     assert daemon_manager.check_matching_runner() is None
+    # the differences agree with the check only if the identifier is compared
+    assert daemon_manager.get_running_runner_differences(runner_info) == ["hostname"]
+    assert (
+        daemon_manager.get_running_runner_differences(
+            runner_info, check_identifier=True
+        )
+        == []
+    )
     assert getattr(daemon_manager, method)(raise_on_error=True, wait=True)
     assert job_controller.get_running_runner() is None
 
@@ -699,6 +726,14 @@ def test_identifier_mismatch(
     doc_error = daemon_manager.check_matching_runner()
     assert "managed by another supervisord process" in doc_error
     assert local_identifier in doc_error
+    assert daemon_manager.get_running_runner_differences(runner_info) == []
+    assert daemon_manager.get_running_runner_differences(
+        runner_info, check_identifier=True
+    ) == ["daemon_identifier"]
+    other_info = {**runner_info, "hostname": "YYYYYYY"}
+    assert daemon_manager.get_running_runner_differences(
+        other_info, check_identifier=True
+    ) == ["daemon_identifier", "hostname"]
 
     for method in (
         daemon_manager.stop,
@@ -744,6 +779,9 @@ def test_identifier_no_local_supervisord(
 
     assert daemon_manager.check_status() == DaemonStatus.SHUT_DOWN
     assert daemon_manager.get_daemon_identifier() is None
+    assert daemon_manager.get_running_runner_differences(
+        runner_info, check_identifier=True
+    ) == ["hostname"]
 
     error_match = r"active on another machine: YYYYYYY"
     with pytest.raises(RunningDaemonError, match=error_match):
