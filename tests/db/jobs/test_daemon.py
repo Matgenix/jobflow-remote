@@ -307,7 +307,11 @@ def test_runner_different_machine_skip_doc(
 
 
 def test_kill_skip_doc_undetermined_status(
-    daemon_manager, job_controller, monkeypatch, wait_daemon_started
+    daemon_manager,
+    job_controller,
+    monkeypatch,
+    wait_daemon_started,
+    wait_daemon_stopped,
 ) -> None:
     # If the status of the daemon cannot be determined (e.g. supervisord is
     # shutting down), kill should proceed bypassing the check on the document
@@ -366,10 +370,7 @@ def test_kill_skip_doc_undetermined_status(
 
     # only the hostname differs: the document is cleared
     assert job_controller.get_running_runner() is None
-    for _ in range(10):
-        if daemon_manager.check_status() == DaemonStatus.STOPPED:
-            break
-        time.sleep(1)
+    wait_daemon_stopped(daemon_manager)
     assert daemon_manager.check_status() == DaemonStatus.STOPPED
 
 
@@ -448,6 +449,9 @@ def test_missing_running_runner_doc(
     wait_daemon_stopped(daemon_manager)
 
     assert daemon_manager.check_status() == DaemonStatus.STOPPED
+
+    # daemon can be killed
+    assert daemon_manager.kill(raise_on_error=True)
 
     # daemon can be shut-down
     daemon_manager.shut_down(raise_on_error=True)
@@ -678,9 +682,11 @@ def test_identifier_no_local_supervisord(
     for method in (daemon_manager.kill, daemon_manager.stop, daemon_manager.shut_down):
         with pytest.raises(RunningDaemonError, match=error_match):
             method(raise_on_error=True, enforce_runner_doc=False)
-    assert daemon_manager.check_status() == DaemonStatus.SHUT_DOWN
-    assert daemon_manager.pid_filepath.exists()
-    _check_running_runner_doc(job_controller=job_controller, runner_info=runner_info)
+        assert daemon_manager.check_status() == DaemonStatus.SHUT_DOWN
+        assert daemon_manager.pid_filepath.exists()
+        _check_running_runner_doc(
+            job_controller=job_controller, runner_info=runner_info
+        )
 
     # if the hostname matches (e.g. the machine was switched off while the runner
     # was active), the runner in the DB is considered the local one.
