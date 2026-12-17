@@ -3425,7 +3425,7 @@ class JobController:
         # Share the hosts between the cancellation of the processes and the
         # deletion of the files.
         with SharedHosts(self.project):
-            # TODO locking the Flow prevents deleting it while one if its Jobs is
+            # TODO locking the Flow prevents deleting it while one of its Jobs is
             # completing, and thus avoids that Jobs are dynamically created while
             # the Flow is being deleted.
             # To avoid any sort of concurrent action it may be necessary to lock all the
@@ -3856,12 +3856,12 @@ class JobController:
                 ("created_on", pymongo.ASCENDING),
             ],
         ]
-        for f in job_indexes:
-            self.jobs.create_index(f, background=background)
+        for job_index in job_indexes:
+            self.jobs.create_index(job_index, background=background)
 
         if job_custom_indexes:
-            for idx in job_custom_indexes:
-                self.jobs.create_index(idx, background=background)
+            for custom_index in job_custom_indexes:
+                self.jobs.create_index(custom_index, background=background)
 
         self.flows.create_index("uuid", unique=True, background=background)
         flow_indexes = [
@@ -3874,12 +3874,12 @@ class JobController:
             "jobs",
         ]
 
-        for f in flow_indexes:
-            self.flows.create_index(f, background=background)
+        for flow_index in flow_indexes:
+            self.flows.create_index(flow_index, background=background)
 
         if flow_custom_indexes:
-            for idx in flow_custom_indexes:
-                self.flows.create_index(idx, background=background)
+            for custom_index in flow_custom_indexes:
+                self.flows.create_index(custom_index, background=background)
 
         # Here should there be an index on worker ?? in principle the batch unique id should be sufficient
         self.batches.create_index(
