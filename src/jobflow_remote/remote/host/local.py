@@ -6,9 +6,8 @@ import subprocess
 import warnings
 from pathlib import Path
 
-from monty.os import cd
-
 from jobflow_remote.remote.host.base import BaseHost
+from jobflow_remote.utils.data import chdir
 
 
 class LocalHost(BaseHost):
@@ -57,7 +56,7 @@ class LocalHost(BaseHost):
         command = self.sanitize_command(command)
         workdir = str(workdir) if workdir else Path.cwd()
         timeout = timeout or self.timeout_execute
-        with cd(workdir):
+        with chdir(workdir):
             proc = subprocess.run(
                 command, capture_output=True, shell=True, timeout=timeout, check=False
             )

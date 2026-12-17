@@ -15,7 +15,6 @@ from typing import TYPE_CHECKING
 from jobflow import JobStore, initialize_logger
 from jobflow.core.flow import get_flow
 from monty.design_patterns import singleton
-from monty.os import cd
 from monty.serialization import dumpfn, loadfn
 from monty.shutil import decompress_file
 
@@ -27,6 +26,7 @@ from jobflow_remote.jobs.data import (
     JobDoc,
 )
 from jobflow_remote.remote.data import get_job_path, get_store_file_paths
+from jobflow_remote.utils.data import chdir
 from jobflow_remote.utils.log import initialize_remote_run_log
 
 if TYPE_CHECKING:
@@ -56,7 +56,7 @@ def run_remote_job(run_dir: str | Path = ".") -> None:
     initialize_remote_run_log()
 
     start_time = datetime.datetime.now(timezone.utc)
-    with cd(run_dir):
+    with chdir(run_dir):
         error = None
         try:
             dumpfn({"start_time": start_time}, OUT_FILENAME)
@@ -284,7 +284,7 @@ def run_single_batch_jobs(
             if parallel_ids:
                 parallel_ids[os.getpid()] = True
             try:
-                with cd(job_path):
+                with chdir(job_path):
                     result = subprocess.run(
                         ["bash", "submit.sh"],  # noqa: S603, S607
                         check=False,

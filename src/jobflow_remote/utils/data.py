@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import contextlib
 import os
+import sys
 import uuid
 from collections.abc import Mapping, MutableMapping
 from copy import deepcopy
@@ -16,6 +17,20 @@ from maggma.core.store import Store
 from monty.json import MontyDecoder
 
 M = TypeVar("M", bound=MutableMapping)
+
+if sys.version_info >= (3, 11):
+    from contextlib import chdir
+else:
+
+    @contextlib.contextmanager
+    def chdir(path):
+        """Stand-in for contextlib.chdir (Python 3.11+)."""
+        cwd = os.getcwd()
+        os.chdir(path)
+        try:
+            yield
+        finally:
+            os.chdir(cwd)
 
 
 def deep_merge_dict(
