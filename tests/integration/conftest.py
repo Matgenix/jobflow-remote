@@ -11,7 +11,6 @@ from pathlib import Path
 
 import fabric
 import pytest
-from monty.os import cd
 from python_on_whales import DockerClient
 from python_on_whales import docker as docker_pow
 
@@ -451,6 +450,8 @@ services:
             if coverage_file:
                 from coverage import Coverage
 
+                from jobflow_remote.utils.data import chdir
+
                 coverage_dir = Path(coverage_file).parent
                 integration_cov_dir = coverage_dir / "coverage_integration_remote"
                 integration_cov_dir.mkdir(exist_ok=True)
@@ -476,12 +477,12 @@ services:
                                 f"/home/jobflow/coverage/{file}",
                                 coverage_container_dir / file,
                             )
-                    with cd(coverage_container_dir):
+                    with chdir(coverage_container_dir):
                         # Combining coverage from the different jf execution runs for all the tests on this container
                         cov = Coverage()
                         cov.combine()
                         cov.save()
-                with cd(integration_cov_dir):
+                with chdir(integration_cov_dir):
                     for cov_container_path in coverage_container_paths:
                         cov_dir = cov_container_path.relative_to(integration_cov_dir)
                         cov_file = cov_dir / ".coverage"
