@@ -973,7 +973,10 @@ class DaemonManager:
         bool
             True if the processes were killed successfully, False otherwise.
         """
-        with self.lock_runner_doc() as lock:
+        with self.lock_runner_doc(allow_missing=True) as lock:
+            # The document is allowed to be missing to let users kill the runner
+            # even if the running_runner document is not present, as for stop
+            # and shut_down.
             # If the daemon is shutting down supervisord may not be able to identify
             # the state. Try proceeding in that case, since we really want to kill
             # the process
