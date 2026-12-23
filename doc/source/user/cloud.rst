@@ -35,11 +35,11 @@ The container never connects to your MongoDB database.
       system.
     * If AWS stops a container before the job ends, for example when it runs
       out of memory or reaches its time limit, the files stay on EFS but are
-      not copied to S3. A new attempt of the job (an AWS Batch retry after a
-      Spot reclaim, or ``jf job rerun``) moves them into
-      ``previous_attempt_<n>`` in the job folder and copies them to S3 with its
-      own files. Step 2 of :ref:`cloud_cleanup` copies all folders on EFS to
-      S3.
+      not copied to S3. If AWS Batch runs the job again after a Spot reclaim,
+      the new attempt starts in the same folder and finds the old files there.
+      ``jf job rerun`` deletes the old files. To keep them, use
+      ``jf job rerun --no-delete``. Step 2 of :ref:`cloud_cleanup` copies all
+      folders on EFS to S3.
     * Each jobflow job runs as one AWS Batch job. A GPU job gets a whole GPU.
       Several jobs cannot share one GPU.
 
@@ -557,7 +557,7 @@ Step 5. Create the project file
                    "job_definition": out[queue + "JobDefinitionArn"].rsplit(":", 1)[0],
                    **aws,
                },
-               "container_work_dir": "/mnt/jfr",
+               "container_work_dir": "/mnt/jfr/runs",
                "storage_type": "s3",
                "storage_kwargs": {"bucket": out["S3BucketName"], "prefix": "runs", **aws},
            }
@@ -1209,7 +1209,11 @@ the worker in ``aws_ht.yaml``.
 Step 3. Choose the resources of each job
 ----------------------------------------
 
-Each job gets its own ``QCloudResources``. The main fields are ``vcpus``,
+Each job gets its own ``QCloudResources``. You can also use a dict with fields
+of the ``SubmitJob`` request, for example ``{"tags": {"project": "test"}}``.
+This is the same as a dict with Slurm options on an HPC worker.
+
+The main fields of ``QCloudResources`` are ``vcpus``,
 ``memory`` (MiB), ``gpus``, ``time_limit`` (seconds, at least ``60``), and
 ``max_retries``. ``time_limit`` works like the walltime of a Slurm job. AWS
 Batch stops the job when it is reached. A job without ``time_limit`` gets
@@ -1674,7 +1678,7 @@ and in S3, and the files in S3:
         worker = jc.project.workers[info.worker]
         storage = worker.get_storage()
         uri = storage.get_uri(info.run_dir)
-        print("  EFS:", f"{worker.container_work_dir}/{uri.split('/', 3)[3]}")
+        print("  EFS:", f"{worker.container_work_dir}{info.run_dir}")
         print("  S3: ", uri)
         for name in sorted(storage.listdir(info.run_dir)):
             print("   ", name)
