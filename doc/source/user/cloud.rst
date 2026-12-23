@@ -1210,8 +1210,9 @@ Step 3. Choose the resources of each job
 ----------------------------------------
 
 Each job gets its own ``QCloudResources``. You can also use a dict with fields
-of the ``SubmitJob`` request, for example ``{"tags": {"project": "test"}}``.
-This is the same as a dict with Slurm options on an HPC worker.
+of the ``SubmitJob`` request, for example
+``{"timeout": {"attemptDurationSeconds": 3600}}``. This is the same as a dict
+with Slurm options on an HPC worker.
 
 The main fields of ``QCloudResources`` are ``vcpus``,
 ``memory`` (MiB), ``gpus``, ``time_limit`` (seconds, at least ``60``), and
@@ -1906,8 +1907,8 @@ starting, pause it, and resume it later:
 
 To change the resources of a job that is queued, running, or ``FAILED``, stop
 it, set the new resources, and run it again. A ``FAILED`` job cannot be
-stopped, so skip the first command. The values below are an example. They are
-merged into the resources of the job.
+stopped, so skip the first command. The values below are an example for a job
+with ``QCloudResources``. They are merged into the resources of the job.
 
 .. code-block:: bash
 
@@ -1949,17 +1950,16 @@ access as the ``Runner``, and AWS Batch keeps the reason for 7 days.
     python - <<'EOF'
     import subprocess
 
-    import boto3
     from jobflow_remote import JobController
     from jobflow_remote.jobs.state import JobState
 
     jc = JobController.from_project_name("aws_ht")
-    batch = boto3.client("batch")
     for job in jc.get_jobs_info(states=[JobState.FAILED, JobState.REMOTE_ERROR]):
         error = f"{job.error or ''} {job.remote.error or ''}"
-        batch_jobs = batch.describe_jobs(jobs=[job.remote.process_id])["jobs"] if job.remote.process_id else []
-        reason = batch_jobs[0]["container"].get("reason", "") if batch_jobs else ""
-        if "SIGKILL" in error or reason.startswith("OutOfMemoryError"):
+        scheduler = jc.project.workers[job.worker].get_scheduler_io()
+        batch_job = scheduler.get_job(job.remote.process_id) if job.remote.process_id else None
+        reason = (batch_job.state_reason or "") if batch_job else ""
+        if "SIGKILL" in error or "OutOfMemoryError" in reason:
             subprocess.run(["jf", "-p", "aws_ht", "job", "set", "resources", '{"memory": <memory>}', "-did", job.db_id], check=True)
             subprocess.run(["jf", "-p", "aws_ht", "job", "rerun", "--force", job.db_id], check=True)
             print(job.db_id, job.name, "run again with <memory> MiB")
