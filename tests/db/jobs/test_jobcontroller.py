@@ -834,6 +834,35 @@ def test_delete_job(job_controller, two_flows_four_jobs, runner):
     assert len(flow_doc["ids"]) == 1
 
 
+def test_cloud_worker(cloud_worker, job_controller, runner, s3_storage):
+    import boto3
+
+    from jobflow_remote import submit_flow
+    from jobflow_remote.jobs.state import JobState
+    from jobflow_remote.testing import add
+
+    job = add(1, 2)
+    submit_flow(job, worker="test_cloud_worker")
+    assert runner.run_one_job(max_seconds=10)
+    job_info = job_controller.get_job_info(job_id=job.uuid)
+    assert job_info.state == JobState.COMPLETED
+
+    # the mock AWS Batch completes the job immediately
+    job_controller.set_job_state(JobState.SUBMITTED, job_id=job.uuid)
+    job_controller.stop_job(job_id=job.uuid)
+    assert job_controller.get_job_info(job_id=job.uuid).state == JobState.USER_STOPPED
+    batch = boto3.client("batch", region_name="us-east-1")
+    batch_job = batch.describe_jobs(jobs=[job_info.remote.process_id])["jobs"][0]
+    assert batch_job["statusReason"] == "Cancelled by qtoolkit"
+    # the default resources of the worker
+    assert batch_job["timeout"] == {"attemptDurationSeconds": 600}
+
+    assert s3_storage.exists(job_info.run_dir)
+    flow_id = job_controller.get_flows_info(job_ids=job.uuid)[0].flow_id
+    assert job_controller.delete_flows(flow_id, delete_files=True)
+    assert not s3_storage.exists(job_info.run_dir)
+
+
 def test_delete_job_with_replace(job_controller, runner):
     from jobflow import Flow
 
@@ -900,16 +929,21 @@ def test_add_flow(job_controller):
 
 
 def test_indexes(job_controller, one_job):
-    assert len(list(job_controller.jobs.list_indexes())) == 11
+    job_indexes = list(job_controller.jobs.list_indexes())
+    assert len(job_indexes) == 12
+    index_keys = [list(index["key"].items()) for index in job_indexes]
+    assert [("created_on", pymongo.ASCENDING)] in index_keys
+    assert [("job.name", pymongo.ASCENDING)] in index_keys
+    assert [("name", pymongo.ASCENDING)] not in index_keys
     job_controller.create_indexes(
         [[("xxx", pymongo.DESCENDING), ("yyy", pymongo.ASCENDING)]],
         unique=True,
         background=False,
     )
-    assert len(list(job_controller.jobs.list_indexes())) == 12
+    assert len(list(job_controller.jobs.list_indexes())) == 13
 
     job_controller.build_indexes(background=False, drop=True)
-    assert len(list(job_controller.jobs.list_indexes())) == 11
+    assert len(list(job_controller.jobs.list_indexes())) == 12
 
 
 @pytest.mark.parametrize(

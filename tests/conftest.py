@@ -175,9 +175,9 @@ def daemon_manager(random_project_name, job_controller):
     except MissingDocumentError:
         job_controller.auxiliary.insert_one({"running_runner": None})
     # kill processes and shut down daemon (otherwise will remain in the STOPPED state)
-    dm.kill(raise_on_error=True)
+    dm.kill(raise_on_error=True, enforce_runner_doc=False)
     time.sleep(0.5)
-    dm.shut_down(raise_on_error=True)
+    dm.shut_down(raise_on_error=True, enforce_runner_doc=False)
     for _ in range(10):
         time.sleep(1)
         try:
@@ -313,6 +313,69 @@ def job_controller(random_project_name, request, shared_test_out_dir, patch_proj
             dumpfn(list(coll.find()), dump_file_path, indent=2)
 
         print(f"Data dumped to {test_dump_dir}")
+
+
+@pytest.fixture()
+def s3_storage(monkeypatch):
+    """An S3Storage with a prefix, in a bucket of a mock AWS account."""
+    boto3 = pytest.importorskip("boto3")
+    moto = pytest.importorskip("moto")
+
+    from jobflow_remote.remote.storage import S3Storage
+
+    monkeypatch.setenv("AWS_ACCESS_KEY_ID", "testing")
+    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "testing")
+    monkeypatch.setenv("AWS_SESSION_TOKEN", "testing")
+
+    with moto.mock_aws(config={"batch": {"use_docker": False}}):
+        boto3.client("s3", region_name="us-east-1").create_bucket(Bucket="jf-bucket")
+        yield S3Storage(bucket="jf-bucket", prefix="proj", region_name="us-east-1")
+
+
+@pytest.fixture()
+def cloud_worker_dict(s3_storage, tmp_path):
+    """The configuration of a CloudWorker with AWS Batch in the mock AWS account."""
+    pytest.importorskip("qtoolkit.api")
+    import boto3
+
+    iam = boto3.client("iam", region_name="us-east-1")
+    role = iam.create_role(RoleName="batch-role", AssumeRolePolicyDocument="{}")
+    batch = boto3.client("batch", region_name="us-east-1")
+    compute_env = batch.create_compute_environment(
+        computeEnvironmentName="jf-compute-env",
+        type="UNMANAGED",
+        serviceRole=role["Role"]["Arn"],
+    )
+    batch.create_job_queue(
+        jobQueueName="jf-queue",
+        state="ENABLED",
+        priority=1,
+        computeEnvironmentOrder=[
+            {"order": 1, "computeEnvironment": compute_env["computeEnvironmentArn"]}
+        ],
+    )
+    batch.register_job_definition(
+        jobDefinitionName="jf-job-def",
+        type="container",
+        containerProperties={"image": "python:3.12", "vcpus": 1, "memory": 1024},
+    )
+
+    return {
+        "type": "cloud",
+        "scheduler_type": "aws_batch",
+        "scheduler_kwargs": {
+            "job_queue": "jf-queue",
+            "job_definition": "jf-job-def",
+            "region_name": "us-east-1",
+        },
+        "storage_type": "s3",
+        "storage_kwargs": {
+            "bucket": s3_storage.bucket,
+            "prefix": s3_storage.prefix,
+            "region_name": s3_storage.region_name,
+        },
+        "container_work_dir": str(tmp_path / "container"),
+    }
 
 
 @pytest.fixture()

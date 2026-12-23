@@ -1,13 +1,16 @@
 from __future__ import annotations
 
-import io
 import logging
 import os
 import traceback
 from pathlib import Path
-from typing import Any
+from typing import IO, Any
 
-from jobflow_remote.remote.storage.base import BaseCloudStorage, StorageError
+from jobflow_remote.remote.storage.base import (
+    BaseCloudStorage,
+    StorageError,
+    normalize_path,
+)
 
 try:
     from boto3.exceptions import Boto3Error
@@ -22,29 +25,6 @@ logger = logging.getLogger(__name__)
 _DELETE_BATCH_SIZE = 1000
 
 
-def _normalize_key(raw: str) -> str:
-    """Return ``raw`` as an S3 key without empty or ``.`` parts. ``..`` is not allowed."""
-    parts: list[str] = []
-    for part in raw.replace("\\", "/").split("/"):
-        if part == "..":
-            raise ValueError(f"Path must not contain '..' segments: '{raw}'")
-        if part and part != ".":
-            parts.append(part)
-    return "/".join(parts)
-
-
-def parse_s3_uri(uri: str) -> tuple[str, str]:
-    """Parse ``s3://<bucket>/<key>`` into ``(bucket, normalized_key)``."""
-    if not uri.startswith("s3://"):
-        raise ValueError(
-            f"Unsupported cloud storage URI '{uri}'. Expected 's3://<bucket>/<key>'."
-        )
-    parts = uri[5:].split("/", 1)
-    bucket = parts[0].strip()
-    key = _normalize_key(parts[1] if len(parts) > 1 else "")
-    return bucket, key
-
-
 def _s3_error_code(exc: Exception) -> str:
     return str(getattr(exc, "response", {}).get("Error", {}).get("Code", ""))
 
@@ -57,8 +37,7 @@ class S3Storage(BaseCloudStorage):
     bucket
         Name of the S3 bucket.
     prefix
-        Optional key prefix prepended to non-URI paths (``s3://`` URIs must
-        already fall under this prefix).
+        Optional key prefix prepended to all the paths. The separator is always ``/``.
     region_name
         AWS region name (falls back to standard boto3 configuration if ``None``).
     profile_name
@@ -78,17 +57,11 @@ class S3Storage(BaseCloudStorage):
         if not bucket.strip():
             raise ValueError("bucket must not be empty.")
         self.bucket = bucket.strip()
-        self.prefix = _normalize_key(prefix)
+        self.prefix = normalize_path(prefix or "")
         self.region_name = region_name
         self.profile_name = profile_name
         self.endpoint_url = endpoint_url
         self._client: Any = None
-
-    @classmethod
-    def from_uri(cls, uri: str, **kwargs) -> tuple[S3Storage, str]:
-        bucket, key = parse_s3_uri(uri)
-        # The key is the full key in the bucket, so the storage has no prefix.
-        return cls(bucket=bucket, prefix="", **kwargs), key
 
     def _get_client(self) -> Any:
         """Return the boto3 S3 client, created on the first call."""
@@ -108,29 +81,14 @@ class S3Storage(BaseCloudStorage):
         return self._client
 
     def _to_key(self, path: str | Path) -> str:
-        raw = str(path).replace("\\", "/")
-        if raw.startswith("s3://"):
-            uri_bucket, uri_key = parse_s3_uri(raw)
-            if uri_bucket != self.bucket:
-                raise ValueError(
-                    f"S3 URI bucket '{uri_bucket}' does not match storage bucket '{self.bucket}'."
-                )
-            if (
-                self.prefix
-                and uri_key != self.prefix
-                and not uri_key.startswith(f"{self.prefix}/")
-            ):
-                raise ValueError(
-                    f"S3 URI key '{uri_key}' is outside storage prefix '{self.prefix}'."
-                )
-            return uri_key
+        """Return the S3 key of ``path``."""
+        return normalize_path(f"{self.prefix}/{path}")
 
-        norm = _normalize_key(raw)
-        if not norm:
-            return self.prefix
-        if self.prefix:
-            return f"{self.prefix}/{norm}"
-        return norm
+    def _to_file_key(self, path: str | Path) -> str:
+        """Return the S3 key of a file, whose ``path`` cannot be empty."""
+        if not normalize_path(path):
+            raise ValueError("The path of a file in the storage must not be empty.")
+        return self._to_key(path)
 
     def get_uri(self, path: str | Path) -> str:
         key = self._to_key(path)
@@ -138,13 +96,9 @@ class S3Storage(BaseCloudStorage):
             return f"s3://{self.bucket}/{key}"
         return f"s3://{self.bucket}"
 
-    def get_run_cloud_options(self) -> list[str]:
-        options = []
-        if self.region_name:
-            options += ["--storage-option", f"region_name={self.region_name}"]
-        if self.endpoint_url:
-            options += ["--storage-option", f"endpoint_url={self.endpoint_url}"]
-        return options
+    def as_container_dict(self) -> dict:
+        # The profile exists only on the machine of the Runner.
+        return {**self.as_dict(), "profile_name": None}
 
     def connect(self) -> None:
         self._get_client()
@@ -157,31 +111,29 @@ class S3Storage(BaseCloudStorage):
     def is_connected(self) -> bool:
         return self._client is not None
 
-    def put(self, src: str | Path | io.BytesIO, dst: str | Path) -> None:
-        key = self._to_key(dst)
-        if not key:
-            raise ValueError("Destination S3 key must not be empty.")
+    def put(self, src: str | Path | IO[bytes], dst: str | Path) -> None:
+        key = self._to_file_key(dst)
         client = self._get_client()
         try:
-            if isinstance(src, io.BytesIO):
+            if isinstance(src, str | Path):
+                client.upload_file(str(src), self.bucket, key)
+            else:
                 src.seek(0)
                 client.upload_fileobj(src, self.bucket, key)
-            else:
-                client.upload_file(str(src), self.bucket, key)
         except _BOTO_ERRORS as exc:
             raise StorageError(
                 f"Failed to upload to s3://{self.bucket}/{key}: {exc}"
             ) from exc
 
-    def get(self, src: str | Path, dst: str | Path) -> None:
-        key = self._to_key(src)
-        if not key:
-            raise ValueError("Source S3 key must not be empty.")
+    def get(self, src: str | Path, dst: str | Path | IO[bytes]) -> None:
+        key = self._to_file_key(src)
         client = self._get_client()
-        dst_path = Path(dst)
         try:
-            dst_path.parent.mkdir(parents=True, exist_ok=True)
-            client.download_file(self.bucket, key, str(dst_path))
+            if isinstance(dst, str | Path):
+                Path(dst).parent.mkdir(parents=True, exist_ok=True)
+                client.download_file(self.bucket, key, str(dst))
+            else:
+                client.download_fileobj(self.bucket, key, dst)
         except _BOTO_ERRORS as exc:
             if _s3_error_code(exc) in {"404", "NoSuchKey", "NotFound"}:
                 raise FileNotFoundError(
@@ -255,9 +207,7 @@ class S3Storage(BaseCloudStorage):
         return names
 
     def remove(self, path: str | Path) -> None:
-        key = self._to_key(path)
-        if not key:
-            raise ValueError("S3 key to remove must not be empty.")
+        key = self._to_file_key(path)
         client = self._get_client()
         try:
             client.delete_object(Bucket=self.bucket, Key=key)
