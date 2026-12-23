@@ -1,13 +1,15 @@
 from __future__ import annotations
 
-import copy
 from typing import TYPE_CHECKING
 
-from qtoolkit.core.data_objects import QResources
+from qtoolkit.core.exceptions import UnsupportedResourcesError
+from qtoolkit.io import BaseSchedulerIO
 
-from jobflow_remote.remote.queue import BaseQueueManager
+from jobflow_remote.remote.queue import BaseQueueManager, QueueManager
 
 if TYPE_CHECKING:
+    from pathlib import Path
+
     from qtoolkit.api.base import BaseAPISchedulerIO
     from qtoolkit.core.data_objects import (
         BaseQResources,
@@ -16,9 +18,11 @@ if TYPE_CHECKING:
         SubmissionResult,
     )
 
+    from jobflow_remote.remote.transfer import BaseTransfer
 
-class CloudQueueManager(BaseQueueManager):
-    """Queue manager for cloud workers, built on a qtoolkit BaseAPISchedulerIO."""
+
+class APIQueueManager(BaseQueueManager):
+    """Queue manager for the schedulers with an API, built on a qtoolkit BaseAPISchedulerIO."""
 
     def __init__(self, scheduler_io: BaseAPISchedulerIO) -> None:
         self.scheduler_io = scheduler_io
@@ -31,7 +35,7 @@ class CloudQueueManager(BaseQueueManager):
         export: dict | None = None,
         modules: list[str] | None = None,
     ) -> list[str]:
-        """Return the shell lines that run the job in the container."""
+        """Return the shell lines that run the job."""
         lines: list[str] = []
         if pre_str := self.get_pre_run(pre_run):
             lines.append(pre_str)
@@ -47,47 +51,44 @@ class CloudQueueManager(BaseQueueManager):
             lines.append("exit $_jf_rc")
         return lines
 
-    def prepare_options(
+    def set_job_options(
         self,
-        options: dict | BaseQResources | None = None,
-        job_name: str | None = None,
+        resources: dict | BaseQResources,
+        name: str,
+        out_fpath: str | Path,
+        err_fpath: str | Path,
     ) -> BaseQResources:
-        """Return ``options`` as a new resources object of the scheduler IO.
+        """Return ``resources`` as a resources object with the name of the job.
 
-        A dict holds scheduler options and goes into ``scheduler_kwargs``. An
-        empty QResources, which is how a job stores ``resources={}``, means no
-        options. ``job_name`` is set if the options do not set it.
+        A dict holds the options of the scheduler, as in QueueManager. It goes into
+        ``scheduler_kwargs``, so that the job name can be set without knowing its
+        option in each scheduler. ``out_fpath`` and ``err_fpath`` are not used.
         """
         resources_cls = self.scheduler_io.supported_resources_cls
-        if options == QResources():
-            options = None
-        if options is None or isinstance(options, dict):
-            prepared = resources_cls[0](scheduler_kwargs=copy.deepcopy(options or {}))
-        elif isinstance(options, resources_cls):
-            prepared = copy.deepcopy(options)
-        else:
+        if isinstance(resources, dict):
+            resources = resources_cls[0](scheduler_kwargs=resources)
+        elif not isinstance(resources, resources_cls):
             names = " or ".join(cls.__name__ for cls in resources_cls)
-            raise TypeError(
+            raise UnsupportedResourcesError(
                 f"{type(self.scheduler_io).__name__} does not support "
-                f"{type(options).__name__} resources. Use {names} or a dict of "
+                f"{type(resources).__name__} resources. Use {names} or a dict of "
                 "scheduler options."
             )
-
-        if job_name and not prepared.job_name:
-            prepared.job_name = job_name
-        return prepared
+        if not resources.job_name:
+            resources.job_name = name
+        return resources
 
     def submit(
         self,
         commands: str | list[str],
         options: dict | BaseQResources | None = None,
+        work_dir: str | Path | None = None,
         pre_run: str | list[str] | None = None,
         post_run: str | list[str] | None = None,
         export: dict | None = None,
         modules: list[str] | None = None,
-        job_name: str | None = None,
     ) -> SubmissionResult:
-        """Submit a job to the cloud scheduler."""
+        """Submit a job. ``work_dir`` is not used, since the scheduler does not take it."""
         cmd_lines = self.build_command_lines(
             commands=commands,
             pre_run=pre_run,
@@ -95,15 +96,14 @@ class CloudQueueManager(BaseQueueManager):
             export=export,
             modules=modules,
         )
-        prepared_options = self.prepare_options(options=options, job_name=job_name)
-        return self.scheduler_io.submit(commands=cmd_lines, options=prepared_options)
+        return self.scheduler_io.submit(commands=cmd_lines, options=options)
 
     def cancel(
         self,
         job: QJob | int | str,
         reason: str | None = None,
     ) -> CancelResult:
-        """Cancel a job on the cloud scheduler."""
+        """Cancel a job."""
         return self.scheduler_io.cancel(job=job, reason=reason)
 
     def get_jobs_list(
@@ -111,5 +111,14 @@ class CloudQueueManager(BaseQueueManager):
         jobs: list[QJob | int | str] | None = None,
         user: str | None = None,
     ) -> list[QJob]:
-        """Return the jobs from the cloud scheduler."""
+        """Return the jobs from the scheduler."""
         return self.scheduler_io.get_jobs_list(jobs=jobs, user=user)
+
+
+def build_queue_manager(
+    scheduler_io: BaseSchedulerIO | BaseAPISchedulerIO, host: BaseTransfer
+) -> QueueManager | APIQueueManager:
+    """Return the queue manager for ``scheduler_io``. ``host`` is not used if it has an API."""
+    if isinstance(scheduler_io, BaseSchedulerIO):
+        return QueueManager(scheduler_io, host)
+    return APIQueueManager(scheduler_io)

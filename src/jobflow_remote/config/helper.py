@@ -8,8 +8,6 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from monty.json import MontyDecoder
-
 from jobflow_remote.config.base import (
     CloudWorker,
     ExecutionConfig,
@@ -192,13 +190,12 @@ def check_worker(
             if storage_error:
                 return storage_error, None
             scheduler_io = worker.get_scheduler_io()
-            if worker.resources:
-                res = MontyDecoder().process_decoded(worker.resources)
-                if not isinstance(res, dict):
-                    scheduler_io.check_convert_qresources(res)
+            resources = worker.get_resources()
+            if resources and not isinstance(resources, dict):
+                scheduler_io.check_convert_qresources(resources)
             queue = getattr(scheduler_io, "job_queue", None)
-            if queue:
-                scheduler_io.get_jobs_list(queue=queue)
+            if queue or worker.scheduler_username:
+                scheduler_io.get_jobs_list(queue=queue, user=worker.scheduler_username)
         except Exception:
             exc = traceback.format_exc()
             return f"Error while testing cloud worker:\n {exc}", None
@@ -221,7 +218,7 @@ def check_worker(
 
         if worker.resources:
             # check that the default resources are properly defined.
-            qm.get_submission_script('echo "test"', options=worker.resources)
+            qm.get_submission_script('echo "test"', options=worker.get_resources())
 
         qm.get_jobs_list()
 
@@ -402,7 +399,7 @@ def check_projects_conflicts(
     handle_owners: dict[tuple[BaseHost, Path], list[tuple[str, str]]] = {}
     for project_name, project in projects.items():
         for worker_name, worker in project.workers.items():
-            if worker.batch is None:
+            if not worker.is_batch:
                 continue
             key = (worker.get_host(), Path(worker.batch.jobs_handle_dir))
             handle_owners.setdefault(key, []).append((project_name, worker_name))

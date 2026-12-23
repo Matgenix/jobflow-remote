@@ -120,3 +120,18 @@ def test_job_doc_resources_invalid_serialized() -> None:
         ValidationError, match="Error while deserializing the resources as QResources"
     ):
         JobDoc.model_validate(db_dict)
+
+
+def test_job_doc_resources_qcloudresources() -> None:
+    pytest.importorskip("qtoolkit.api")
+    from qtoolkit.core.data_objects import QCloudResources
+
+    from jobflow_remote.jobs.data import JobDoc
+
+    resources = QCloudResources(vcpus=4, memory=8192, time_limit=600)
+    db_dict = _get_job_doc_dict(resources)
+    assert db_dict["resources"] == resources.as_dict()
+
+    job_doc = JobDoc.model_validate(db_dict)
+    assert job_doc.resources == resources
+    assert job_doc.as_db_dict()["resources"] == db_dict["resources"]
