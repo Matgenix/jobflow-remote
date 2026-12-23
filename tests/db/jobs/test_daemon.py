@@ -191,6 +191,7 @@ def test_runner_info_auxiliary(
     assert ref_process_pids == process_pids
     assert isinstance(runner_info["start_time"], datetime.datetime)
     assert isinstance(runner_info["last_pinged"], datetime.datetime)
+    assert runner_info["daemon_identifier"] == daemon_manager.get_daemon_identifier()
 
 
 def test_runner_different_machine(
@@ -273,6 +274,106 @@ def test_runner_different_machine(
     assert not daemon_manager.pid_filepath.exists()
 
 
+def test_runner_different_machine_skip_doc(
+    daemon_manager, job_controller, pid_file
+) -> None:
+    # Test that disabling the check on the running_runner document has no effect
+    # if no daemon is active on the current machine, even if only the hostname differs
+    from jobflow_remote.jobs.daemon import DaemonStatus, RunningDaemonError
+
+    runner_info = daemon_manager._get_runner_info()
+    runner_info["hostname"] = "YYYYYYY"
+    job_controller.auxiliary.find_one_and_update(
+        {"running_runner": {"$exists": True}}, {"$set": {"running_runner": runner_info}}
+    )
+
+    assert daemon_manager.check_status() == DaemonStatus.SHUT_DOWN
+
+    for method in (daemon_manager.kill, daemon_manager.stop, daemon_manager.shut_down):
+        with pytest.raises(
+            RunningDaemonError,
+            match=r"A daemon runner process associated to this database may be already running",
+        ):
+            method(raise_on_error=True, enforce_runner_doc=False)
+
+        assert not method(raise_on_error=False, enforce_runner_doc=False)
+        assert daemon_manager.pid_filepath.exists()
+        assert daemon_manager.check_status() == DaemonStatus.SHUT_DOWN
+        _check_running_runner_doc(
+            job_controller=job_controller, runner_info=runner_info
+        )
+
+    daemon_manager.clean_files()
+
+
+def test_kill_skip_doc_undetermined_status(
+    daemon_manager,
+    job_controller,
+    monkeypatch,
+    wait_daemon_started,
+    wait_daemon_stopped,
+) -> None:
+    # If the status of the daemon cannot be determined (e.g. supervisord is
+    # shutting down), kill should proceed bypassing the check on the document
+    # as long as the local supervisord process is active.
+    from jobflow_remote.jobs.daemon import (
+        DaemonError,
+        DaemonManager,
+        DaemonStatus,
+        RunningDaemonError,
+    )
+
+    def raise_error(self, raise_on_shutdown=True):
+        raise DaemonError("fake error")
+
+    # no local daemon: the check on the document cannot be bypassed
+    runner_info = daemon_manager._get_runner_info()
+    runner_info["hostname"] = "YYYYYYY"
+    job_controller.auxiliary.find_one_and_update(
+        {"running_runner": {"$exists": True}}, {"$set": {"running_runner": runner_info}}
+    )
+    with monkeypatch.context() as m:
+        m.setattr(DaemonManager, "check_status", raise_error)
+        with pytest.raises(
+            RunningDaemonError,
+            match=r"A daemon runner process associated to this database may be already running",
+        ):
+            daemon_manager.kill(raise_on_error=True, enforce_runner_doc=False)
+    _check_running_runner_doc(job_controller=job_controller, runner_info=runner_info)
+
+    # local daemon active
+    job_controller.clean_running_runner()
+    assert daemon_manager.start(raise_on_error=True, single=False)
+    wait_daemon_started(daemon_manager)
+
+    # The document has no daemon identifier, as for a runner started with an older
+    # version, so the information about the machine is compared.
+    runner_info = daemon_manager._get_runner_info()
+    runner_info["hostname"] = "YYYYYYY"
+    job_controller.auxiliary.find_one_and_update(
+        {"running_runner": {"$exists": True}}, {"$set": {"running_runner": runner_info}}
+    )
+
+    with monkeypatch.context() as m:
+        m.setattr(DaemonManager, "check_status", raise_error)
+        # the check is still enforced by default
+        with pytest.raises(
+            RunningDaemonError,
+            match=r"A daemon runner process associated to this database may be already running",
+        ):
+            daemon_manager.kill(raise_on_error=True)
+        _check_running_runner_doc(
+            job_controller=job_controller, runner_info=runner_info
+        )
+
+        assert daemon_manager.kill(raise_on_error=True, enforce_runner_doc=False)
+
+    # only the hostname differs: the document is cleared
+    assert job_controller.get_running_runner() is None
+    wait_daemon_stopped(daemon_manager)
+    assert daemon_manager.check_status() == DaemonStatus.STOPPED
+
+
 def test_stop_restart_diff(daemon_manager, caplog, wait_daemon_started):
     from jobflow_remote.jobs.daemon import DaemonStatus
 
@@ -349,6 +450,9 @@ def test_missing_running_runner_doc(
 
     assert daemon_manager.check_status() == DaemonStatus.STOPPED
 
+    # daemon can be killed
+    assert daemon_manager.kill(raise_on_error=True)
+
     # daemon can be shut-down
     daemon_manager.shut_down(raise_on_error=True)
     wait_daemon_shutdown(daemon_manager)
@@ -369,3 +473,297 @@ def test_restart(job_controller, daemon_manager, wait_daemon_started):
     assert daemon_manager.restart(raise_on_error=True)
 
     assert daemon_manager.check_status() == DaemonStatus.RUNNING
+
+
+def test_restart_num_procs(job_controller, daemon_manager, wait_daemon_started):
+    # the number of processes is preserved when restarting
+    from jobflow_remote.jobs.daemon import DaemonStatus
+
+    assert daemon_manager.start(
+        raise_on_error=True, single=False, num_procs_transfer=2, num_procs_complete=3
+    )
+    wait_daemon_started(daemon_manager)
+    processes_before = set(daemon_manager.get_processes_info())
+    assert "runner_daemon_transfer:run_jobflow_transfer1" in processes_before
+    assert "runner_daemon_complete:run_jobflow_complete2" in processes_before
+
+    assert daemon_manager.restart(raise_on_error=True)
+    assert daemon_manager.check_status() == DaemonStatus.RUNNING
+    assert set(daemon_manager.get_processes_info()) == processes_before
+
+
+@pytest.mark.parametrize(
+    "config",
+    [
+        {
+            "single": True,
+            "num_procs_transfer": 1,
+            "num_procs_complete": 1,
+            "log_level": "debug",
+            "nodaemon": False,
+            "connect_interactive": True,
+        },
+        {
+            "single": False,
+            "num_procs_transfer": 3,
+            "num_procs_complete": 2,
+            "log_level": "info",
+            "nodaemon": True,
+            "connect_interactive": False,
+        },
+        {
+            "single": False,
+            "num_procs_transfer": 1,
+            "num_procs_complete": 4,
+            "log_level": "warning",
+            "nodaemon": False,
+            "connect_interactive": False,
+        },
+    ],
+)
+def test_parse_config_file(daemon_manager, config):
+    os.makedirs(daemon_manager.daemon_dir, exist_ok=True)
+    daemon_manager.write_config(**config)
+    assert daemon_manager.parse_config_file() == config
+
+
+def _set_running_runner_doc(job_controller, runner_info):
+    job_controller.auxiliary.find_one_and_update(
+        {"running_runner": {"$exists": True}}, {"$set": {"running_runner": runner_info}}
+    )
+
+
+def test_daemon_identifier(
+    job_controller, daemon_manager, monkeypatch, wait_daemon_started
+) -> None:
+    import stat
+    from types import SimpleNamespace
+    from xmlrpc.client import Fault
+
+    from jobflow_remote.jobs.daemon import DAEMON_IDENTIFIER_PREFIX, DaemonManager
+
+    assert daemon_manager.get_daemon_identifier() is None
+
+    assert daemon_manager.start(raise_on_error=True, single=False)
+    wait_daemon_started(daemon_manager)
+
+    identifier = job_controller.get_running_runner()["daemon_identifier"]
+    assert identifier.startswith(DAEMON_IDENTIFIER_PREFIX)
+    assert daemon_manager.get_daemon_identifier() == identifier
+
+    # the configuration file contains the identifier and is readable only by the user
+    assert f"identifier={identifier}" in daemon_manager.conf_filepath.read_text()
+    assert stat.S_IMODE(daemon_manager.conf_filepath.stat().st_mode) == 0o600
+
+    # stdout and stderr of the processes are in the log folder
+    log_files = {p.name for p in daemon_manager.processes_log_dir.iterdir()}
+    for program in ("checkout", "transfer", "queue", "complete"):
+        assert f"runner_daemon_{program}_0.out" in log_files
+        assert f"runner_daemon_{program}_0.err" in log_files
+
+    # if the identifier cannot be retrieved (e.g. supervisord is shutting down)
+    # it is not available
+    def fake_interface(self):
+        def raise_fault():
+            raise Fault(6, "SHUTDOWN_STATE")
+
+        return SimpleNamespace(
+            supervisor=SimpleNamespace(getIdentification=raise_fault)
+        )
+
+    with monkeypatch.context() as m:
+        m.setattr(DaemonManager, "get_interface", fake_interface)
+        assert daemon_manager.get_daemon_identifier() is None
+
+    # starting the processes of the active supervisord keeps the identifier
+    assert daemon_manager.stop(raise_on_error=True, wait=True)
+    assert job_controller.get_running_runner() is None
+    assert daemon_manager.start(raise_on_error=True, single=False)
+    wait_daemon_started(daemon_manager)
+    assert job_controller.get_running_runner()["daemon_identifier"] == identifier
+
+    # starting a new supervisord generates a new identifier
+    assert daemon_manager.shut_down(raise_on_error=True, wait=True)
+    assert daemon_manager.start(raise_on_error=True, single=False)
+    wait_daemon_started(daemon_manager)
+    new_identifier = job_controller.get_running_runner()["daemon_identifier"]
+    assert new_identifier.startswith(DAEMON_IDENTIFIER_PREFIX)
+    assert new_identifier != identifier
+    assert daemon_manager.get_daemon_identifier() == new_identifier
+
+
+@pytest.mark.parametrize("method", ["stop", "kill", "shut_down"])
+def test_identifier_hostname_changed(
+    method, job_controller, daemon_manager, wait_daemon_started
+) -> None:
+    # If the identifier of the local supervisord matches the one in the DB the
+    # local runner is the one in the DB, even if the hostname changed.
+    assert daemon_manager.start(raise_on_error=True, single=False)
+    wait_daemon_started(daemon_manager)
+
+    runner_info = job_controller.get_running_runner()
+    runner_info["hostname"] = "YYYYYYY"
+    _set_running_runner_doc(job_controller, runner_info)
+
+    assert daemon_manager.check_matching_runner() is None
+    assert getattr(daemon_manager, method)(raise_on_error=True, wait=True)
+    assert job_controller.get_running_runner() is None
+
+
+def test_identifier_mismatch(
+    job_controller, daemon_manager, wait_daemon_started
+) -> None:
+    # If the identifier of the local supervisord differs from the one in the DB,
+    # the runner in the DB is a different one, even if all the other information
+    # matches.
+    from jobflow_remote.jobs.daemon import DaemonStatus, RunningDaemonError
+
+    assert daemon_manager.start(raise_on_error=True, single=False)
+    wait_daemon_started(daemon_manager)
+    local_identifier = daemon_manager.get_daemon_identifier()
+
+    runner_info = job_controller.get_running_runner()
+    runner_info["daemon_identifier"] = "jfr-another-identifier"
+    _set_running_runner_doc(job_controller, runner_info)
+
+    error_match = r"managed by another supervisord process: jfr-another-identifier"
+    doc_error = daemon_manager.check_matching_runner()
+    assert "managed by another supervisord process" in doc_error
+    assert local_identifier in doc_error
+
+    for method in (
+        daemon_manager.stop,
+        daemon_manager.kill,
+        daemon_manager.shut_down,
+        daemon_manager.restart,
+    ):
+        with pytest.raises(RunningDaemonError, match=error_match):
+            method(raise_on_error=True)
+        assert daemon_manager.check_status() == DaemonStatus.RUNNING
+        _check_running_runner_doc(
+            job_controller=job_controller, runner_info=runner_info
+        )
+
+    # skipping the check acts on the local runner, but leaves the document untouched
+    assert daemon_manager.shut_down(
+        raise_on_error=True, wait=True, enforce_runner_doc=False
+    )
+    assert daemon_manager.check_status() == DaemonStatus.SHUT_DOWN
+    _check_running_runner_doc(job_controller=job_controller, runner_info=runner_info)
+
+
+def test_identifier_no_local_supervisord(
+    job_controller, daemon_manager, pid_file
+) -> None:
+    # Simulate another machine sharing the same home (e.g. a different login node
+    # of a cluster): the pid file and the configuration file with the identifier
+    # in the DB are present, but supervisord is not active on the current machine.
+    # The identifier cannot be verified and the hostname is compared.
+    from jobflow_remote.jobs.daemon import (
+        DaemonManager,
+        DaemonStatus,
+        RunningDaemonError,
+    )
+
+    identifier = DaemonManager._generate_daemon_identifier()
+    daemon_manager.write_config(identifier=identifier)
+    assert identifier in daemon_manager.conf_filepath.read_text()
+
+    runner_info = daemon_manager._get_runner_info(daemon_identifier=identifier)
+    runner_info["hostname"] = "YYYYYYY"
+    _set_running_runner_doc(job_controller, runner_info)
+
+    assert daemon_manager.check_status() == DaemonStatus.SHUT_DOWN
+    assert daemon_manager.get_daemon_identifier() is None
+
+    error_match = r"active on another machine: YYYYYYY"
+    with pytest.raises(RunningDaemonError, match=error_match):
+        daemon_manager.start(raise_on_error=True, single=False)
+    for method in (daemon_manager.kill, daemon_manager.stop, daemon_manager.shut_down):
+        with pytest.raises(RunningDaemonError, match=error_match):
+            method(raise_on_error=True, enforce_runner_doc=False)
+        assert daemon_manager.check_status() == DaemonStatus.SHUT_DOWN
+        assert daemon_manager.pid_filepath.exists()
+        _check_running_runner_doc(
+            job_controller=job_controller, runner_info=runner_info
+        )
+
+    # if the hostname matches (e.g. the machine was switched off while the runner
+    # was active), the runner in the DB is considered the local one.
+    runner_info["hostname"] = daemon_manager._get_runner_info()["hostname"]
+    _set_running_runner_doc(job_controller, runner_info)
+    assert daemon_manager.check_matching_runner() is None
+
+
+def test_identifier_default_local_supervisord(
+    job_controller, daemon_manager, wait_daemon_started
+) -> None:
+    # A supervisord started with an older version has the default identifier.
+    # The information about the machine is compared in that case.
+    from jobflow_remote.jobs.daemon import DaemonManager
+
+    assert (
+        daemon_manager.start_supervisord(single=False, identifier="supervisor") is None
+    )
+    wait_daemon_started(daemon_manager)
+    assert daemon_manager.get_daemon_identifier() is None
+
+    # the DB contains an identifier
+    runner_info = daemon_manager._get_runner_info(
+        daemon_identifier=DaemonManager._generate_daemon_identifier()
+    )
+    _set_running_runner_doc(job_controller, runner_info)
+    assert daemon_manager.check_matching_runner() is None
+
+    runner_info["hostname"] = "YYYYYYY"
+    _set_running_runner_doc(job_controller, runner_info)
+    assert "active on another machine" in daemon_manager.check_matching_runner()
+
+    # the document was written by an older version, without identifier
+    runner_info = daemon_manager._get_runner_info()
+    runner_info.pop("daemon_identifier")
+    _set_running_runner_doc(job_controller, runner_info)
+    assert daemon_manager.check_matching_runner() is None
+
+    assert daemon_manager.shut_down(raise_on_error=True, wait=True)
+    assert job_controller.get_running_runner() is None
+
+
+@pytest.mark.parametrize("other_identifier", [True, False])
+def test_shut_down_stopped_daemon_mismatch(
+    other_identifier, job_controller, daemon_manager, wait_daemon_started
+) -> None:
+    # The local daemon is stopped and supervisord is still active, while a runner
+    # is started on another machine. The local daemon cannot be started again,
+    # but supervisord can be shut down, leaving the document untouched.
+    from jobflow_remote.jobs.daemon import (
+        DaemonManager,
+        DaemonStatus,
+        RunningDaemonError,
+    )
+
+    assert daemon_manager.start(raise_on_error=True, single=False)
+    wait_daemon_started(daemon_manager)
+    assert daemon_manager.stop(raise_on_error=True, wait=True)
+    assert daemon_manager.check_status() == DaemonStatus.STOPPED
+    assert job_controller.get_running_runner() is None
+
+    # Without the identifier only the hostname differs. The document should not
+    # be cleared anyway, since the hostname change is not explicitly confirmed.
+    daemon_identifier = (
+        DaemonManager._generate_daemon_identifier() if other_identifier else None
+    )
+    runner_info = daemon_manager._get_runner_info(daemon_identifier=daemon_identifier)
+    runner_info["hostname"] = "YYYYYYY"
+    _set_running_runner_doc(job_controller, runner_info)
+
+    error_match = r"active on another machine: YYYYYYY"
+    with pytest.raises(RunningDaemonError, match=error_match):
+        daemon_manager.start(raise_on_error=True, single=False)
+    with pytest.raises(RunningDaemonError, match=error_match):
+        daemon_manager.kill(raise_on_error=True)
+    assert daemon_manager.check_status() == DaemonStatus.STOPPED
+
+    assert daemon_manager.shut_down(raise_on_error=True, wait=True)
+    assert daemon_manager.check_status() == DaemonStatus.SHUT_DOWN
+    _check_running_runner_doc(job_controller=job_controller, runner_info=runner_info)

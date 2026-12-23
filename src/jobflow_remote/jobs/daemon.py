@@ -9,6 +9,7 @@ import re
 import socket
 import subprocess
 import time
+import uuid
 from enum import Enum
 from pathlib import Path
 from string import Template
@@ -32,6 +33,11 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+# Prefix of the identifiers assigned to the supervisord processes started by
+# jobflow-remote. Distinguishes them from the default identifier ("supervisor")
+# of the supervisord processes started by older versions.
+DAEMON_IDENTIFIER_PREFIX = "jfr-"
+
 
 supervisord_conf_str = """
 [unix_http_server]
@@ -47,6 +53,7 @@ logfile_backups=5
 loglevel=$loglevel
 pidfile=$pid_file
 nodaemon=$nodaemon
+identifier=$identifier
 
 [supervisorctl]
 serverurl=unix://$sock_file
@@ -59,6 +66,12 @@ autorestart=false
 numprocs=1
 process_name=run_jobflow%(process_num)s
 stopwaitsecs=86400
+stdout_logfile=$processes_log_dir/%(program_name)s_%(process_num)s.out
+stdout_logfile_maxbytes=5MB
+stdout_logfile_backups=1
+stderr_logfile=$processes_log_dir/%(program_name)s_%(process_num)s.err
+stderr_logfile_maxbytes=5MB
+stderr_logfile_backups=1
 """
 
 
@@ -76,6 +89,7 @@ logfile_backups=5
 loglevel=$loglevel
 pidfile=$pid_file
 nodaemon=$nodaemon
+identifier=$identifier
 
 [supervisorctl]
 serverurl=unix://$sock_file
@@ -88,6 +102,12 @@ autorestart=false
 numprocs=1
 process_name=run_jobflow_checkout
 stopwaitsecs=86400
+stdout_logfile=$processes_log_dir/%(program_name)s_%(process_num)s.out
+stdout_logfile_maxbytes=5MB
+stdout_logfile_backups=1
+stderr_logfile=$processes_log_dir/%(program_name)s_%(process_num)s.err
+stderr_logfile_maxbytes=5MB
+stderr_logfile_backups=1
 
 [program:runner_daemon_transfer]
 priority=100
@@ -97,6 +117,12 @@ autorestart=false
 numprocs=$num_procs_transfer
 process_name=run_jobflow_transfer%(process_num)s
 stopwaitsecs=86400
+stdout_logfile=$processes_log_dir/%(program_name)s_%(process_num)s.out
+stdout_logfile_maxbytes=5MB
+stdout_logfile_backups=1
+stderr_logfile=$processes_log_dir/%(program_name)s_%(process_num)s.err
+stderr_logfile_maxbytes=5MB
+stderr_logfile_backups=1
 
 [program:runner_daemon_queue]
 priority=100
@@ -106,6 +132,12 @@ autorestart=false
 numprocs=1
 process_name=run_jobflow_queue
 stopwaitsecs=86400
+stdout_logfile=$processes_log_dir/%(program_name)s_%(process_num)s.out
+stdout_logfile_maxbytes=5MB
+stdout_logfile_backups=1
+stderr_logfile=$processes_log_dir/%(program_name)s_%(process_num)s.err
+stderr_logfile_maxbytes=5MB
+stderr_logfile_backups=1
 
 [program:runner_daemon_complete]
 priority=100
@@ -115,6 +147,12 @@ autorestart=false
 numprocs=$num_procs_complete
 process_name=run_jobflow_complete%(process_num)s
 stopwaitsecs=86400
+stdout_logfile=$processes_log_dir/%(program_name)s_%(process_num)s.out
+stdout_logfile_maxbytes=5MB
+stdout_logfile_backups=1
+stderr_logfile=$processes_log_dir/%(program_name)s_%(process_num)s.err
+stderr_logfile_maxbytes=5MB
+stderr_logfile_backups=1
 """
 
 
@@ -147,6 +185,14 @@ class DaemonManager:
     Checks are performed to avoid starting a daemon in two different machines.
     To perform the actions on the daemon process the information about the runner
     in the DB should match with the one of the current machine.
+
+    Each supervisord process is started with a unique identifier, that is stored
+    in the DB. If the supervisord process active on the current machine reports
+    the identifier stored in the DB, the runner in the DB is the local one, even if
+    other information (e.g. the hostname) changed. The identifier is always obtained
+    from the running supervisord process and never from the configuration file, that
+    may be shared with other machines. If the identifier cannot be obtained the
+    information about the current machine is compared with the one in the DB.
     """
 
     conf_template_single = Template(supervisord_conf_str)
@@ -234,6 +280,13 @@ class DaemonManager:
         Path to the supervisord log file.
         """
         return self.log_dir / "supervisord.log"
+
+    @property
+    def processes_log_dir(self) -> Path:
+        """
+        Path to the folder containing the stdout and stderr of the daemon processes.
+        """
+        return self.log_dir / "processes"
 
     @property
     def sock_filepath(self) -> Path:
@@ -342,6 +395,82 @@ class DaemonManager:
         # This can cause issues with multiple machines sharing the same home.
 
         return running
+
+    @staticmethod
+    def _generate_daemon_identifier() -> str:
+        """
+        Generate a new unique identifier for a supervisord process.
+
+        Returns
+        -------
+        str
+            The identifier.
+        """
+        return f"{DAEMON_IDENTIFIER_PREFIX}{uuid.uuid4()}"
+
+    @staticmethod
+    def _is_daemon_identifier(value: str | None) -> bool:
+        """
+        Check if a value is an identifier assigned by jobflow-remote to a
+        supervisord process.
+
+        Parameters
+        ----------
+        value
+            The value to check.
+
+        Returns
+        -------
+        bool
+            True if the value is an identifier generated by jobflow-remote.
+        """
+        # Only the prefix is checked on purpose, not that the rest is a valid UUID.
+        # The prefix is enough to distinguish the identifiers from the default one
+        # of supervisord, while the match is decided by the equality with the value
+        # in the DB. A stricter check on the format would make older versions
+        # discard the identifiers if a future version changes their format, falling
+        # back to the comparison of the hostname.
+        return (
+            isinstance(value, str)
+            and value.startswith(DAEMON_IDENTIFIER_PREFIX)
+            and len(value) > len(DAEMON_IDENTIFIER_PREFIX)
+        )
+
+    def get_daemon_identifier(self) -> str | None:
+        """
+        Get the identifier of the supervisord process active on the current machine.
+
+        The identifier is requested to the running supervisord process and never
+        read from the configuration file. The configuration file may be shared
+        with other machines (e.g. login nodes of a cluster sharing the same home),
+        while the UNIX socket can only connect to a process on the current machine.
+
+        Returns
+        -------
+        str | None
+            The identifier of the local supervisord process. None if no supervisord
+            process is active on the current machine, if the identifier cannot
+            be retrieved (e.g. supervisord is shutting down) or if it was not
+            assigned by jobflow-remote (e.g. supervisord started with an older
+            version).
+        """
+        try:
+            if (
+                not self.check_supervisord_process()
+                or not self.sock_filepath.is_socket()
+            ):
+                return None
+            identifier = self.get_interface().supervisor.getIdentification()
+        except Exception:
+            # Any failure means that the identifier cannot be verified.
+            logger.debug(
+                "Could not retrieve the identifier of the supervisord process",
+                exc_info=True,
+            )
+            return None
+        if not self._is_daemon_identifier(identifier):
+            return None
+        return identifier
 
     def check_status(self, raise_on_shutdown: bool = True) -> DaemonStatus:
         """
@@ -467,6 +596,7 @@ class DaemonManager:
         log_level: str = "info",
         nodaemon: bool = False,
         connect_interactive: bool = False,
+        identifier: str | None = None,
     ) -> None:
         """
         Write the configuration file for the daemon.
@@ -474,6 +604,8 @@ class DaemonManager:
         If `single` is True, a configuration to execute all the Runner tasks
         in a single process is written. Otherwise, a split configuration is
         written with separate sections for each task of the Runner.
+
+        The file is readable only by the user.
 
         Parameters
         ----------
@@ -489,34 +621,36 @@ class DaemonManager:
             Run the daemon in foreground.
         connect_interactive : bool, optional
             Allow the daemon to perform an interactive initial setup.
+        identifier : str | None, optional
+            The identifier assigned to the supervisord process. If None,
+            a new one is generated.
         """
+        if identifier is None:
+            identifier = self._generate_daemon_identifier()
+        template_kwargs = {
+            "sock_file": str(self.sock_filepath),
+            "pid_file": str(self.pid_filepath),
+            "log_file": str(self.log_filepath),
+            "processes_log_dir": str(self.processes_log_dir),
+            "nodaemon": "true" if nodaemon else "false",
+            "identifier": identifier,
+            "project": self.project.name,
+            "loglevel": log_level,
+            "connect_interactive": (
+                "--connect-interactive" if connect_interactive else ""
+            ),
+        }
         if single:
-            conf = self.conf_template_single.substitute(
-                sock_file=str(self.sock_filepath),
-                pid_file=str(self.pid_filepath),
-                log_file=str(self.log_filepath),
-                nodaemon="true" if nodaemon else "false",
-                project=self.project.name,
-                loglevel=log_level,
-                connect_interactive=(
-                    "--connect-interactive" if connect_interactive else ""
-                ),
-            )
+            conf = self.conf_template_single.substitute(**template_kwargs)
         else:
             conf = self.conf_template_split.substitute(
-                sock_file=str(self.sock_filepath),
-                pid_file=str(self.pid_filepath),
-                log_file=str(self.log_filepath),
                 num_procs_transfer=num_procs_transfer,
                 num_procs_complete=num_procs_complete,
-                nodaemon="true" if nodaemon else "false",
-                project=self.project.name,
-                loglevel=log_level,
-                connect_interactive=(
-                    "--connect-interactive" if connect_interactive else ""
-                ),
+                **template_kwargs,
             )
         with open(self.conf_filepath, "w") as f:
+            # Restrict the permissions before writing the content.
+            os.fchmod(f.fileno(), 0o600)
             f.write(conf)
 
     def start_supervisord(
@@ -527,6 +661,7 @@ class DaemonManager:
         log_level: str = "info",
         nodaemon: bool = False,
         connect_interactive: bool = False,
+        identifier: str | None = None,
     ) -> str | None:
         """
         Start the supervisord daemon and all the processes.
@@ -545,14 +680,20 @@ class DaemonManager:
             Run the daemon in foreground.
         connect_interactive : bool, optional
             Allow the daemon to perform an interactive initial setup.
+        identifier : str | None, optional
+            The identifier assigned to the supervisord process. If None,
+            a new one is generated.
 
         Returns
         -------
         str | None
             An error message if the daemon could not be started, otherwise None.
         """
+        # supervisord does not create the folders of the processes log files
+        # and fails to start if they are missing.
         os.makedirs(self.daemon_dir, exist_ok=True)
         os.makedirs(self.log_dir, exist_ok=True)
+        os.makedirs(self.processes_log_dir, exist_ok=True)
         self.write_config(
             num_procs_transfer=num_procs_transfer,
             num_procs_complete=num_procs_complete,
@@ -560,6 +701,7 @@ class DaemonManager:
             log_level=log_level,
             nodaemon=nodaemon,
             connect_interactive=connect_interactive,
+            identifier=identifier,
         )
         cp = subprocess.run(
             f"supervisord -c {self.conf_filepath!s}",
@@ -638,15 +780,20 @@ class DaemonManager:
                 logger.error(doc_error)
                 return False
             status = self.check_status()
+            daemon_identifier = None
             if status == DaemonStatus.RUNNING:
                 error = "Daemon process is already running"
             elif status == DaemonStatus.SHUT_DOWN:
+                # Generate the identifier here and store it directly in the DB.
+                # Supervisord may not be ready to answer right after being started.
+                daemon_identifier = self._generate_daemon_identifier()
                 error = self.start_supervisord(
                     num_procs_transfer=num_procs_transfer,
                     num_procs_complete=num_procs_complete,
                     single=single,
                     log_level=log_level,
                     connect_interactive=connect_interactive,
+                    identifier=daemon_identifier,
                 )
             elif status == DaemonStatus.STOPPED:
                 # Supervisor sets the processes configuration when the supervisord
@@ -675,6 +822,9 @@ class DaemonManager:
                         "configurations. To change the configuration shut down the daemon and start it again."
                     )
                 error = self.start_processes()
+                # supervisord is already active and keeps the identifier
+                # assigned when it was started.
+                daemon_identifier = self.get_daemon_identifier()
             elif status == DaemonStatus.STOPPING:
                 error = "Daemon process are stopping. Cannot start."
             else:
@@ -686,11 +836,20 @@ class DaemonManager:
                 logger.error(error)
                 return False
             lock.update_on_release = {
-                "$set": {"running_runner": self._get_runner_info()}
+                "$set": {
+                    "running_runner": self._get_runner_info(
+                        daemon_identifier=daemon_identifier
+                    )
+                }
             }
             return True
 
-    def stop(self, wait: bool = False, raise_on_error: bool = False) -> bool:
+    def stop(
+        self,
+        wait: bool = False,
+        raise_on_error: bool = False,
+        enforce_runner_doc: bool = True,
+    ) -> bool:
         """
         Stop the daemon.
 
@@ -700,6 +859,11 @@ class DaemonManager:
             If True wait until the daemon has stopped.
         raise_on_error
             Raise an exception if the daemon cannot be stopped.
+        enforce_runner_doc
+            If False and a daemon is active for this project on the current machine,
+            proceed even if the running runner document does not match the local
+            machine. The document is cleared only if the hostname is the only
+            difference.
 
         Returns
         -------
@@ -707,23 +871,25 @@ class DaemonManager:
             True if the daemon was stopped successfully, False otherwise.
         """
         with self.lock_runner_doc(allow_missing=True) as lock:
-            # This check is done to allow users to switch off the runner
-            # even if the running_runner document is not present.
+            # The document is allowed to be missing to let users switch off
+            # the runner even if the running_runner document is not present.
             # If the document is locked the error will be raised by lock_runner_doc
-            if lock.locked_document:
-                doc_error = self._check_running_runner(
-                    lock.locked_document, raise_on_error=raise_on_error
-                )
-                if doc_error:
-                    logger.error(doc_error)
-                    return False
             status = self.check_status()
+            proceed, clear_doc = self._check_runner_doc_on_stop(
+                lock.locked_document,
+                status=status,
+                enforce_runner_doc=enforce_runner_doc,
+                raise_on_error=raise_on_error,
+            )
+            if not proceed:
+                return False
             if status in (
                 DaemonStatus.STOPPED,
                 DaemonStatus.STOPPING,
                 DaemonStatus.SHUT_DOWN,
             ):
-                lock.update_on_release = {"$set": {"running_runner": None}}
+                if clear_doc:
+                    lock.update_on_release = {"$set": {"running_runner": None}}
                 logger.info("The runner is not running")
                 return False
 
@@ -736,7 +902,7 @@ class DaemonManager:
 
                 error = self._verify_call_result(result, "stop", raise_on_error)
 
-                if error is None:
+                if error is None and clear_doc:
                     lock.update_on_release = {"$set": {"running_runner": None}}
                 return error is None
 
@@ -781,7 +947,12 @@ class DaemonManager:
 
         return None
 
-    def kill(self, raise_on_error: bool = False, wait: bool = False) -> bool:
+    def kill(
+        self,
+        raise_on_error: bool = False,
+        wait: bool = False,
+        enforce_runner_doc: bool = True,
+    ) -> bool:
         """
         Kill the processes daemon.
 
@@ -791,39 +962,51 @@ class DaemonManager:
             If True wait until the processes have been killed.
         raise_on_error
             Raise an exception if the processes cannot be killed.
+        enforce_runner_doc
+            If False and a daemon is active for this project on the current machine,
+            proceed even if the running runner document does not match the local
+            machine. The document is cleared only if the hostname is the only
+            difference.
 
         Returns
         -------
         bool
             True if the processes were killed successfully, False otherwise.
         """
-        with self.lock_runner_doc() as lock:
-            doc_error = self._check_running_runner(
-                lock.locked_document, raise_on_error=raise_on_error
-            )
-            if doc_error:
-                logger.error(doc_error)
-                return False
+        with self.lock_runner_doc(allow_missing=True) as lock:
+            # The document is allowed to be missing to let users kill the runner
+            # even if the running_runner document is not present, as for stop
+            # and shut_down.
             # If the daemon is shutting down supervisord may not be able to identify
             # the state. Try proceeding in that case, since we really want to kill
             # the process
             status = None
             try:
                 status = self.check_status()
-                if status == DaemonStatus.SHUT_DOWN:
-                    logger.info("supervisord is not running. No process is running")
-                    lock.update_on_release = {"$set": {"running_runner": None}}
-                    return True
-                if status == DaemonStatus.STOPPED:
-                    logger.info("Processes are already stopped.")
-                    lock.update_on_release = {"$set": {"running_runner": None}}
-                    return True
             except DaemonError as e:
                 msg = (
                     f"Error while determining the state of the runner: {getattr(e, 'message', str(e))}."
                     f"Proceeding with the kill command."
                 )
                 logger.warning(msg)
+            proceed, clear_doc = self._check_runner_doc_on_stop(
+                lock.locked_document,
+                status=status,
+                enforce_runner_doc=enforce_runner_doc,
+                raise_on_error=raise_on_error,
+            )
+            if not proceed:
+                return False
+
+            if status == DaemonStatus.SHUT_DOWN:
+                logger.info("supervisord is not running. No process is running")
+                lock.update_on_release = {"$set": {"running_runner": None}}
+                return True
+            if status == DaemonStatus.STOPPED:
+                logger.info("Processes are already stopped.")
+                if clear_doc:
+                    lock.update_on_release = {"$set": {"running_runner": None}}
+                return True
 
             if status in (
                 None,
@@ -836,7 +1019,8 @@ class DaemonManager:
                 error = self._verify_call_result(result, "kill", raise_on_error)
 
                 if error is None:
-                    lock.update_on_release = {"$set": {"running_runner": None}}
+                    if clear_doc:
+                        lock.update_on_release = {"$set": {"running_runner": None}}
                     if wait:
                         while True:
                             time.sleep(1)
@@ -856,9 +1040,19 @@ class DaemonManager:
 
         raise DaemonError(f"Daemon status {status} could not be handled")
 
-    def shut_down(self, raise_on_error: bool = False, wait: bool = False) -> bool:
+    def shut_down(
+        self,
+        raise_on_error: bool = False,
+        wait: bool = False,
+        enforce_runner_doc: bool = True,
+    ) -> bool:
         """
         Shut down the supervisord process and all the processes of the daemon.
+
+        If all the processes of the local daemon are stopped, supervisord is shut
+        down even if the running runner document does not match the local machine,
+        since it cannot interfere with the runner in the DB. The document is left
+        untouched in that case.
 
         Parameters
         ----------
@@ -866,23 +1060,31 @@ class DaemonManager:
             If True, raise an exception if an error occurs.
         wait
             If True wait until the daemon has stopped.
+        enforce_runner_doc
+            If False and a daemon is active for this project on the current machine,
+            proceed even if the running runner document does not match the local
+            machine. The document is cleared only if the hostname is the only
+            difference.
+
         Returns
         -------
         bool
             True if the daemon is shut down correctly, False otherwise.
         """
         with self.lock_runner_doc(allow_missing=True) as lock:
-            # This check is done to allow users to switch off the runner
-            # even if the running_runner document is not present.
-            # If the document is locked the error will be raised by lock_runner_doc
-            if lock.locked_document:
-                doc_error = self._check_running_runner(
-                    lock.locked_document, raise_on_error=raise_on_error
-                )
-                if doc_error:
-                    logger.error(doc_error)
-                    return False
+            # The document is allowed to be missing to let users switch off
+            # the runner even if the running_runner document is not present.
+            # If the document is locked the error will be raised by lock_runner_doc.
             status = self.check_status()
+            proceed, clear_doc = self._check_runner_doc_on_stop(
+                lock.locked_document,
+                status=status,
+                enforce_runner_doc=enforce_runner_doc,
+                raise_on_error=raise_on_error,
+                allow_stopped_daemon=True,
+            )
+            if not proceed:
+                return False
             if status == DaemonStatus.SHUT_DOWN:
                 logger.info("supervisord is already shut down.")
                 lock.update_on_release = {"$set": {"running_runner": None}}
@@ -907,17 +1109,29 @@ class DaemonManager:
                         return False
                     if current_status == DaemonStatus.SHUT_DOWN:
                         break
-            lock.update_on_release = {"$set": {"running_runner": None}}
+            if clear_doc:
+                lock.update_on_release = {"$set": {"running_runner": None}}
             return True
 
-    def restart(self, raise_on_error: bool = False) -> bool:
+    def restart(
+        self, raise_on_error: bool = False, enforce_runner_doc: bool = True
+    ) -> bool:
         """
-        Restart the daemon by stopping and waiting then starting it with the same options.
+        Restart the daemon by shutting it down and waiting, then starting it with the same options.
+
+        Since supervisord is started again, the daemon processes will run with the
+        environment of the process calling this method.
 
         Parameters
         ----------
         raise_on_error
             If True, raise an exception if an error occurs.
+        enforce_runner_doc
+            If False and a daemon is active for this project on the current machine,
+            shut it down even if the running runner document does not match the local
+            machine. The document is cleared only if the hostname is the only
+            difference, otherwise the start will fail and the daemon will remain
+            shut down.
 
         Returns
         -------
@@ -925,31 +1139,59 @@ class DaemonManager:
             True if the daemon is restarted correctly, False otherwise.
         """
         with self.lock_runner_doc(allow_missing=True) as lock:
-            doc = lock.locked_document
-            doc_error = self._check_running_runner(doc, raise_on_error=raise_on_error)
-            if doc_error:
-                logger.error(doc_error)
-                return False
             status = self.check_status()
+            proceed, _ = self._check_runner_doc_on_stop(
+                lock.locked_document,
+                status=status,
+                enforce_runner_doc=enforce_runner_doc,
+                raise_on_error=raise_on_error,
+            )
+            if not proceed:
+                return False
             if status not in (
                 DaemonStatus.RUNNING,
                 DaemonStatus.PARTIALLY_RUNNING,
             ):
                 logger.warning(f"Status of the runner {status.value}. Cannot restart")
                 return False
-        stop_out = self.stop(wait=True, raise_on_error=raise_on_error)
-        if not stop_out:
-            logger.warning("Could not stop the runner")
+        shut_down_out = self.shut_down(
+            wait=True,
+            raise_on_error=raise_on_error,
+            enforce_runner_doc=enforce_runner_doc,
+        )
+        if not shut_down_out:
+            logger.warning("Could not shut down the runner")
             return False
         old_config = self.parse_config_file()
-        return self.start(
-            num_procs_transfer=old_config["num_procs_transfer"],
-            num_procs_complete=old_config["num_procs_complete"],
-            single=old_config["single"],
-            log_level=old_config["log_level"],
-            raise_on_error=raise_on_error,
-            connect_interactive=old_config["connect_interactive"],
+        not_started_msg = (
+            "The runner has been shut down, but it could not be started again"
         )
+        try:
+            started = self.start(
+                num_procs_transfer=old_config["num_procs_transfer"],
+                num_procs_complete=old_config["num_procs_complete"],
+                single=old_config["single"],
+                log_level=old_config["log_level"],
+                raise_on_error=raise_on_error,
+                connect_interactive=old_config["connect_interactive"],
+            )
+        except RunningDaemonError as exc:
+            raise RunningDaemonError(f"{not_started_msg}.\n{exc}") from exc
+        if not started:
+            logger.warning(not_started_msg)
+            return False
+        # Starting supervisord does not wait for the processes to be running.
+        # Wait for them, so that the daemon is running when the method returns.
+        try:
+            self.wait_start()
+        except DaemonError:
+            if raise_on_error:
+                raise
+            logger.warning(
+                "The runner processes did not start correctly", exc_info=True
+            )
+            return False
+        return True
 
     def wait_start(self, timeout: int = 30) -> None:
         """
@@ -963,8 +1205,10 @@ class DaemonManager:
         time_limit = time.time() + timeout
         while True:
             processes_info = self.get_processes_info()
-            all_started = True
-            for name, proc_info in processes_info.items():
+            # None if supervisord has just been started and the pid file
+            # has not been written yet.
+            all_started = processes_info is not None
+            for name, proc_info in (processes_info or {}).items():
                 if proc_info["state"] not in RUNNING_STATES:
                     raise DaemonError(f"Process {name} is not in a running state")
                 if proc_info["state"] != ProcessStates.RUNNING:
@@ -1066,10 +1310,22 @@ class DaemonManager:
             if a:
                 a.kill()
 
-    def _get_runner_info(self) -> dict:
+    def _get_runner_info(self, daemon_identifier: str | None = None) -> dict:
         """
         Generate a dictionary with the information about the runner and
         the system where it is being executed.
+
+        Parameters
+        ----------
+        daemon_identifier
+            The identifier of the supervisord process. Not determined here,
+            since supervisord may not be able to provide it yet when the
+            runner has just been started.
+
+        Returns
+        -------
+        dict
+            The information about the runner.
         """
         user = getpass.getuser()
         # Note that this approach may give a different MAC address for the
@@ -1100,6 +1356,7 @@ class DaemonManager:
             "start_time": datetime.datetime.now(datetime.timezone.utc),
             "last_pinged": datetime.datetime.now(datetime.timezone.utc),
             "runner_options": self.project.runner.model_dump(mode="json"),
+            "daemon_identifier": daemon_identifier,
         }
 
     def get_controller(self) -> Controller:
@@ -1162,12 +1419,51 @@ class DaemonManager:
         str | None
             If the information matches, return None. Otherwise, return a string with the error message.
         """
+        _, error = self._compare_running_runner(doc)
+
+        if error and raise_on_error:
+            raise RunningDaemonError(error)
+        return error
+
+    def _compare_running_runner(self, doc: dict) -> tuple[list[str], str | None]:
+        """
+        Compare the information in the DB about the running runner with the information about the local machine.
+
+        If both the DB and the supervisord process active on the current machine
+        provide an identifier, the comparison is based on the identifiers: if they
+        match the runner in the DB is the local one, regardless of the other
+        information (e.g. the hostname may have changed). If they differ, the
+        runner in the DB is a different one. Otherwise, the information about the
+        current machine is compared with the one in the DB.
+
+        Parameters
+        ----------
+        doc
+            The document from the DB with the information about the running runner.
+
+        Returns
+        -------
+        tuple[list[str], str | None]
+            The list of the fields that do not match and a string with the error
+            message. If the information matches, the list is empty and the message is None.
+        """
         if not doc["running_runner"]:
-            return None
+            return [], None
 
         db_data = doc["running_runner"]
 
-        local_data = self._get_runner_info()
+        # The identifier of the local supervisord is relevant only if one is in the DB.
+        local_identifier = None
+        if self._is_daemon_identifier(db_data.get("daemon_identifier")):
+            local_identifier = self.get_daemon_identifier()
+            if local_identifier == db_data["daemon_identifier"]:
+                logger.info(
+                    "The DB reports that there is a running runner and it corresponds "
+                    "to the supervisord process active on this machine"
+                )
+                return [], None
+
+        local_data = self._get_runner_info(daemon_identifier=local_identifier)
         # not testing on the MAC address as it may change due to identifying
         # different network devices on the same machine or changing in
         # cloud VMs.
@@ -1178,15 +1474,20 @@ class DaemonManager:
             "daemon_dir",
         ]
         diffs = [d for d in data_to_check if local_data[d] != db_data[d]]
+        # If both identifiers are available and differ, the runner in the DB is not
+        # the local one, even if all the other information matches.
+        if local_identifier:
+            diffs.insert(0, "daemon_identifier")
 
         if not diffs:
             logger.info(
                 "The DB reports that there is a running runner and it corresponds to this machine"
             )
-            return None
+            return [], None
 
         error = "A daemon runner process associated to this database may be already running.\n"
         helper_sentences = {
+            "daemon_identifier": "managed by another supervisord process",
             "hostname": "active on another machine",
             "project_name": "associated to another Project",
             "user": "associated to another user",
@@ -1202,9 +1503,101 @@ class DaemonManager:
             f"- The last time it pinged the database was: {db_data['last_pinged']}\n"
         )
 
-        if raise_on_error:
-            raise RunningDaemonError(error)
-        return error
+        return diffs, error
+
+    def _check_runner_doc_on_stop(
+        self,
+        doc: dict | None,
+        status: DaemonStatus | None,
+        enforce_runner_doc: bool,
+        raise_on_error: bool,
+        allow_stopped_daemon: bool = False,
+    ) -> tuple[bool, bool]:
+        """
+        Check the running runner document before stopping, killing or shutting
+        down the local daemon.
+
+        If the document does not match the local machine the action is prevented,
+        unless the check is not enforced and a local daemon is active. In that case
+        the action can proceed, but the document is cleared only if the hostname
+        is the only difference (e.g. the hostname of the machine changed while the
+        runner was active). Otherwise the document likely refers to another runner
+        and is left untouched.
+
+        If `allow_stopped_daemon` is True and the processes of the local daemon are
+        all stopped, the action can proceed even if the check is enforced, but a
+        document that does not match is left untouched. This allows shutting down
+        an idle local supervisord after a runner was started on another machine.
+
+        Parameters
+        ----------
+        doc
+            The locked document from the DB with the information about the running
+            runner. None if the document is missing.
+        status
+            The local status of the daemon. None if it could not be determined.
+            In that case the presence of a local daemon is verified by checking
+            the supervisord process.
+        enforce_runner_doc
+            If True, any mismatch in the document prevents the action.
+        raise_on_error
+            If True, raise a RunningDaemonError if the action is prevented,
+            otherwise log the error.
+        allow_stopped_daemon
+            If True, proceed if the local daemon is in the STOPPED state, even if
+            the check is enforced. A document that does not match is left untouched.
+
+        Returns
+        -------
+        tuple[bool, bool]
+            Whether the action should proceed and whether the running runner
+            document should be cleared once the action is completed.
+        """
+        if not doc:
+            return True, True
+
+        diffs, doc_error = self._compare_running_runner(doc)
+        if not doc_error:
+            return True, True
+
+        # A status None means that it could not be determined. This can happen
+        # only after the supervisord process has been found (e.g. while shutting
+        # down), but verify it explicitly to bypass the check only if a local
+        # daemon is active.
+        if status is None:
+            local_daemon = self.check_supervisord_process()
+        else:
+            local_daemon = status != DaemonStatus.SHUT_DOWN
+
+        if enforce_runner_doc or not local_daemon:
+            # A local supervisord without active processes cannot interfere with
+            # the runner in the DB: acting on it is safe, as long as the document
+            # is not cleared.
+            if allow_stopped_daemon and status == DaemonStatus.STOPPED:
+                logger.warning(
+                    "The running runner document does not match the local machine. "
+                    "The local daemon has no active process and can be shut down, "
+                    f"but the document will be left untouched.\n{doc_error}"
+                )
+                return True, False
+            if raise_on_error:
+                raise RunningDaemonError(doc_error)
+            logger.error(doc_error)
+            return False, False
+
+        if diffs == ["hostname"]:
+            logger.warning(
+                "The running runner document differs from the local machine only "
+                "for the hostname. Assuming that the hostname of the machine changed, "
+                "the document will be cleared."
+            )
+            return True, True
+
+        logger.warning(
+            "The running runner document does not match the local machine. Proceeding "
+            f"with the local daemon, but the document will be left untouched.\n{doc_error}"
+        )
+        return True, False
 
     def check_matching_runner(
         self, raise_on_error: bool = False, allow_missing: bool = False
@@ -1237,6 +1630,10 @@ class DaemonManager:
         This includes values for `num_procs_transfer`, `num_procs_complete`, `single`,
         `log_level`, `nodaemon`, and `connect_interactive`.
 
+        The identifier of the supervisord process is deliberately not extracted:
+        the file may be shared with other machines, so it should only be obtained
+        from the running process (see `get_daemon_identifier`).
+
         Returns
         -------
         dict
@@ -1260,8 +1657,14 @@ class DaemonManager:
         else:
             variables["single"] = False
 
-            # Extract num_procs_transfer and num_procs_complete if they exist in the split configuration
-            match_transfer = re.search(r"numprocs\s*=\s*(\d+)", content, re.MULTILINE)
+            # Extract num_procs_transfer and num_procs_complete if they exist in the split configuration.
+            # The search is restricted to the corresponding section, since all the
+            # program sections define numprocs.
+            match_transfer = re.search(
+                r"\[program:runner_daemon_transfer\][^[]*numprocs\s*=\s*(\d+)",
+                content,
+                re.MULTILINE,
+            )
             if match_transfer:
                 variables["num_procs_transfer"] = int(match_transfer.group(1))
 
