@@ -1,6 +1,7 @@
 from typing import Annotated
 
 import typer
+from monty.json import MontyDecoder
 
 from jobflow_remote.cli.jf import app
 from jobflow_remote.cli.jfr_typer import JFRTyper
@@ -30,39 +31,22 @@ def run(
 
 @app_execution.command(name="run-cloud")
 def run_cloud(
-    storage_uri: Annotated[
-        str,
-        typer.Argument(
-            help="Cloud storage URI of the job folder (e.g. s3://bucket/jf_work/<job folder>)",
-        ),
+    storage: Annotated[
+        str, typer.Argument(help="The cloud storage, serialized as JSON")
+    ],
+    storage_dir: Annotated[
+        str, typer.Argument(help="The path to the job folder in the storage")
     ],
     local_dir: Annotated[
         str,
-        typer.Option(
-            "--local-dir",
+        typer.Argument(
             help="Folder in the container under which the job folder is created, "
             "with the same path as in the storage. The job folder is kept after the job.",
         ),
     ],
-    storage_options: Annotated[
-        list[str] | None,
-        typer.Option(
-            "--storage-option",
-            help="Option of the storage class as KEY=VALUE, e.g. region_name=us-east-2. "
-            "Can be repeated.",
-        ),
-    ] = None,
 ) -> None:
     """Download the input of a job from cloud storage, run the job, and upload the folder."""
-    options = {}
-    for option in storage_options or []:
-        key, sep, value = option.partition("=")
-        if not sep:
-            raise typer.BadParameter(
-                f"'{option}' is not KEY=VALUE.", param_hint="--storage-option"
-            )
-        options[key] = value
-    run_cloud_job(storage_uri=storage_uri, local_dir=local_dir, storage_options=options)
+    run_cloud_job(MontyDecoder().decode(storage), storage_dir, local_dir)
 
 
 @app_execution.command()

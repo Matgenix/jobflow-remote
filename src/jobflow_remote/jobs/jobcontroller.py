@@ -25,14 +25,10 @@ from monty.serialization import loadfn
 from packaging.version import Version
 from packaging.version import parse as parse_version
 from qtoolkit.core.data_objects import CancelStatus
+from qtoolkit.core.exceptions import UnsupportedResourcesError
 
 import jobflow_remote
-from jobflow_remote.config.base import (
-    CloudWorker,
-    ConfigError,
-    ExecutionConfig,
-    Project,
-)
+from jobflow_remote.config.base import ConfigError, ExecutionConfig, Project
 from jobflow_remote.config.manager import ConfigManager
 from jobflow_remote.jobs.batch import RemoteBatchManager
 from jobflow_remote.jobs.data import (
@@ -62,14 +58,13 @@ from jobflow_remote.jobs.state import (
     FlowState,
     JobState,
 )
-from jobflow_remote.remote.cloud_queue import CloudQueueManager
+from jobflow_remote.remote.api_queue import build_queue_manager
 from jobflow_remote.remote.data import (
     get_local_data_path,
     get_remote_store,
     get_remote_store_filenames,
     update_store,
 )
-from jobflow_remote.remote.queue import QueueManager
 from jobflow_remote.utils.data import (
     check_valid_uuid,
     deep_merge_dict,
@@ -3027,9 +3022,9 @@ class JobController:
                     run_dir = job_info["run_dir"]
                     worker = job_info["worker"]
                 if run_dir:
-                    backend = shared_hosts.get_transfer_backend(worker)
+                    host = shared_hosts.get_host(worker)
                     if safe_remove_job_files(
-                        host=backend, run_dir=run_dir, raise_on_error=False
+                        host=host, run_dir=run_dir, raise_on_error=False
                     ):
                         deleted.append(job_info)
         return deleted
@@ -3178,7 +3173,7 @@ class JobController:
         if self.project:
             for wname, worker_data in self.project.workers.items():
                 try:
-                    if worker_data.batch is not None:
+                    if worker_data.is_batch:
                         host = worker_data.get_host()
                         host.connect()
                         batch_manager = RemoteBatchManager(
@@ -4696,7 +4691,7 @@ class JobController:
             error = None
             try:
                 yield lock
-            except ConfigError:
+            except (ConfigError, TypeError, UnsupportedResourcesError):
                 error = traceback.format_exc()
                 warnings.warn(error, stacklevel=2)
                 no_retry = True
@@ -4966,21 +4961,17 @@ class JobController:
         queue_process_id = job_doc["remote"]["process_id"]
         if not queue_process_id:
             raise ValueError("The process id is not defined in the job document")
-        worker = self.project.workers[job_doc["worker"]]
-        if isinstance(worker, CloudWorker):
-            cloud_queue_manager = CloudQueueManager(worker.get_scheduler_io())
-            cancel_result = cloud_queue_manager.cancel(queue_process_id)
-        else:
-            with SharedHosts(self.project) as shared_hosts:
-                host = shared_hosts.get_host(job_doc["worker"])
-                queue_manager = QueueManager(worker.get_scheduler_io(), host)
-                cancel_result = queue_manager.cancel(queue_process_id)
+        with SharedHosts(self.project) as shared_hosts:
+            worker = self.project.workers[job_doc["worker"]]
+            host = shared_hosts.get_host(job_doc["worker"])
 
-        if cancel_result.status != CancelStatus.SUCCESSFUL:
-            raise RuntimeError(
-                f"Cancelling queue process {queue_process_id} failed. "
-                f"stdout: {cancel_result.stdout}. stderr: {cancel_result.stderr}"
-            )
+            queue_manager = build_queue_manager(worker.get_scheduler_io(), host)
+            cancel_result = queue_manager.cancel(queue_process_id)
+            if cancel_result.status != CancelStatus.SUCCESSFUL:
+                raise RuntimeError(
+                    f"Cancelling queue process {queue_process_id} failed. "
+                    f"stdout: {cancel_result.stdout}. stderr: {cancel_result.stderr}"
+                )
 
     @staticmethod
     def _build_query_batch(

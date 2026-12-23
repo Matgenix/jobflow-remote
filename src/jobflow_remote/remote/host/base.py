@@ -6,7 +6,7 @@ import re
 import traceback
 from typing import TYPE_CHECKING
 
-from monty.json import MSONable
+from jobflow_remote.remote.transfer import BaseTransfer
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -17,7 +17,7 @@ logger = logging.getLogger(__name__)
 SANITIZE_KEY = r"_-_-_-_-_### JFREMOTE SANITIZE ###_-_-_-_-_"
 
 
-class BaseHost(MSONable):
+class BaseHost(BaseTransfer):
     """Base Host class."""
 
     def __init__(self, sanitize: bool = False):
@@ -53,13 +53,6 @@ class BaseHost(MSONable):
         raise NotImplementedError
 
     @abc.abstractmethod
-    def mkdir(
-        self, directory: str | Path, recursive: bool = True, exist_ok: bool = True
-    ) -> bool:
-        """Create directory on the host."""
-        raise NotImplementedError
-
-    @abc.abstractmethod
     def write_text_file(self, filepath, content):
         """Write content to a file on the host."""
         raise NotImplementedError
@@ -67,27 +60,6 @@ class BaseHost(MSONable):
     @abc.abstractmethod
     def read_text_file(self, filepath) -> str:
         """Read content from a file on the host."""
-        raise NotImplementedError
-
-    @abc.abstractmethod
-    def connect(self):
-        raise NotImplementedError
-
-    @abc.abstractmethod
-    def close(self) -> bool:
-        raise NotImplementedError
-
-    @property
-    @abc.abstractmethod
-    def is_connected(self) -> bool:
-        raise NotImplementedError
-
-    @abc.abstractmethod
-    def put(self, src, dst):
-        raise NotImplementedError
-
-    @abc.abstractmethod
-    def get(self, src, dst):
         raise NotImplementedError
 
     @abc.abstractmethod
@@ -123,40 +95,6 @@ class BaseHost(MSONable):
         return msg
 
     @abc.abstractmethod
-    def listdir(self, path: str | Path) -> list[str]:
-        raise NotImplementedError
-
-    @abc.abstractmethod
-    def remove(self, path: str | Path):
-        raise NotImplementedError
-
-    @abc.abstractmethod
-    def rmtree(self, path: str | Path, raise_on_error: bool = False) -> bool:
-        """Recursively delete a directory tree on a host.
-
-        This method must be implemented by subclasses of  `BaseHost`.
-        It is intended to remove an entire directory tree, including all files
-        and subdirectories, on the host represented by the subclass.
-
-        Parameters
-        ----------
-        path : str or Path
-            The path to the directory tree to be removed.
-
-        raise_on_error : bool
-            If set to `False` (default), errors will be ignored, and the method will
-            attempt to continue removing remaining files and directories.
-            Otherwise, any errors encountered during the removal process
-            will raise an exception.
-
-        Returns
-        -------
-        bool
-            True if the directory tree was successfully removed, False otherwise.
-        """
-        raise NotImplementedError
-
-    @abc.abstractmethod
     def shell(self, pre_cmd: str | None = None, shell: str = "bash"):
         """
         Open a connection to the host and starts the selected shell
@@ -169,29 +107,6 @@ class BaseHost(MSONable):
             The name of the shell to start
         """
         raise NotImplementedError
-
-    @abc.abstractmethod
-    def exists(self, path: str | Path) -> bool:
-        """
-        Test whether a path exists.
-
-        Parameters
-        ----------
-        path
-            The path to check whether it exists.
-        Returns
-        -------
-        bool
-            True if the path exists
-        """
-
-    @property
-    def interactive_login(self) -> bool:
-        """
-        True if the host requires interactive actions upon login.
-        False by default. Subclasses should override the method to customize the value.
-        """
-        return False
 
     @property
     def sanitize_regex(self) -> re.Pattern:
