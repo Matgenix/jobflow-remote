@@ -214,7 +214,9 @@ is applied to **all** the Jobs in the Flow.
     If ``set_run_config`` is used to set a worker with ``scheduler_type: shell``
     always set ``resources`` to an empty dictionary (or ``QResources``) as well.
     Otherwise the ``resources`` value passed to ``submit_flow`` will be used and
-    it will likely be incompatible, with the ``shell`` worker.
+    it will likely be incompatible, with the ``shell`` worker. For a ``cloud``
+    worker use ``QCloudResources`` or an empty dictionary, since it does not
+    accept ``QResources``.
 
 In addition, since ``set_run_config`` makes use of jobflow's ``update_config``
 method, these updates will also automatically be applied to any new Job
