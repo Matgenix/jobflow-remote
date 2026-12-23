@@ -4,6 +4,7 @@ import datetime
 import glob
 import logging
 import os
+import shutil
 import subprocess
 import threading
 import time
@@ -28,11 +29,13 @@ from jobflow_remote.jobs.data import (
     JobDoc,
 )
 from jobflow_remote.remote.data import get_job_path, get_store_file_paths
-from jobflow_remote.remote.storage import cloud_storage_mapping
+from jobflow_remote.remote.storage.base import normalize_path
 from jobflow_remote.utils.log import initialize_remote_run_log
 
 if TYPE_CHECKING:
     from jobflow.core.job import Job
+
+    from jobflow_remote.remote.storage import BaseCloudStorage
 
 logger = logging.getLogger(__name__)
 
@@ -126,86 +129,57 @@ def run_remote_job(run_dir: str | Path = ".") -> None:
             JfrState().reset()
 
 
-# Files that the Runner downloads after the job. They are uploaded first.
-_JFR_OUTPUT_PATTERNS = (
-    f"{OUT_FILENAME}*",
-    "remote_job_data.*",
-    "additional_store_*",
-)
-
-
-def _move_previous_attempt(run_dir: Path) -> None:
-    """Move the files of an earlier attempt into ``previous_attempt_<n>``.
-
-    An earlier attempt left files in the folder if the cloud scheduler retried the job or
-    the job was rerun. They are kept for debugging.
-    """
-    old_files = [
-        path
-        for path in run_dir.iterdir()
-        if not path.name.startswith("previous_attempt_")
-    ]
-    if not old_files:
-        return
-    numbers = [
-        int(path.name.removeprefix("previous_attempt_"))
-        for path in run_dir.glob("previous_attempt_*")
-        if path.name.removeprefix("previous_attempt_").isdigit()
-    ]
-    previous_dir = run_dir / f"previous_attempt_{max(numbers, default=0) + 1}"
-    previous_dir.mkdir()
-    for path in old_files:
-        path.rename(previous_dir / path.name)
-
-
 def run_cloud_job(
-    storage_uri: str,
-    local_dir: str | Path,
-    storage_options: dict | None = None,
+    storage: BaseCloudStorage, storage_dir: str | Path, local_dir: str | Path
 ) -> None:
-    """Download the input of a job from cloud storage, run the job, and upload the folder.
+    """Run the job of the folder ``storage_dir`` of a cloud storage.
 
-    The job runs in ``local_dir/<key>``, where ``<key>`` is the key of the job
-    folder in the storage. The folder is kept after the job, so later jobs can
-    read it if ``local_dir`` is on a file system shared by all containers.
-    ``storage_options`` are passed to the storage class.
+    The job runs in ``local_dir/storage_dir``, and then the folder is uploaded to the
+    storage. The local folder is kept, so later jobs can read it if ``local_dir`` is on
+    a file system shared by all containers.
     """
-    scheme = storage_uri.split("://", 1)[0]
-    if scheme not in cloud_storage_mapping:
-        raise ValueError(f"Unknown storage scheme '{scheme}' in URI '{storage_uri}'.")
-    storage, key = cloud_storage_mapping[scheme].from_uri(
-        storage_uri, **(storage_options or {})
-    )
-    if not key:
-        raise ValueError(f"The URI '{storage_uri}' has no job folder.")
+    job_dir = normalize_path(storage_dir)
+    if not job_dir:
+        raise ValueError("The job folder in the storage must not be empty.")
+    run_dir = Path(local_dir, job_dir)
+    in_file = run_dir / IN_FILENAME
+    out_file = run_dir / OUT_FILENAME
 
-    run_dir = Path(local_dir) / key
-    run_dir.mkdir(parents=True, exist_ok=True)
-    _move_previous_attempt(run_dir)
-    # The Runner uploads only the input file. Other files in the storage are
-    # from an earlier attempt and are not needed.
-    storage.get(f"{key}/{IN_FILENAME}", run_dir / IN_FILENAME)
+    if run_dir.is_dir():
+        # The job was rerun, or the scheduler started it again. In the second case the
+        # output file with the start time is already in the storage.
+        storage.get(f"{job_dir}/{IN_FILENAME}", in_file)
+        job_doc = loadfn(in_file, cls=None)["job_doc"]
+        if job_doc["remote"].get("prerun_cleanup") and not storage.exists(
+            f"{job_dir}/{OUT_FILENAME}"
+        ):
+            shutil.rmtree(run_dir)
+    if not run_dir.is_dir():
+        storage.download_dir(job_dir, run_dir)
 
     # Upload an output file with only the start time before the job runs.
     # If the container is killed (time limit, out of memory, Spot reclaim),
     # the upload in ``finally`` never happens. The Runner then still finds
     # this file and marks the job as FAILED, as it does for HPC workers.
-    out_file = run_dir / OUT_FILENAME
     dumpfn({"start_time": datetime.datetime.now(timezone.utc)}, out_file)
-    storage.put(out_file, f"{key}/{OUT_FILENAME}")
+    storage.put(out_file, f"{job_dir}/{OUT_FILENAME}")
 
     try:
         run_remote_job(run_dir)
     finally:
-        # Upload the outputs first, so the Runner gets them even if the
-        # upload of another file fails.
-        uploaded: set[str] = set()
-        for pattern in _JFR_OUTPUT_PATTERNS:
-            for output in run_dir.glob(pattern):
-                if output.is_file():
-                    storage.put(output, f"{key}/{output.name}")
-                    uploaded.add(output.name)
-        storage.upload_dir(run_dir, key, skip_files=uploaded)
+        # Upload the output file last, so that the job can be completed only if all
+        # the other files are in the storage.
+        try:
+            storage.upload_dir(run_dir, job_dir, skip_files={IN_FILENAME, OUT_FILENAME})
+        except Exception:
+            output = loadfn(out_file, cls=None)
+            error = f"Not all the files were uploaded.\n{traceback.format_exc()}"
+            if output.get("error"):
+                error = f"{output['error']}\n{error}"
+            dumpfn({**output, "error": error}, out_file)
+            raise
+        finally:
+            storage.put(out_file, f"{job_dir}/{OUT_FILENAME}")
 
 
 def ping(start_time, interval=600, filename=BATCH_INFO_FILENAME):

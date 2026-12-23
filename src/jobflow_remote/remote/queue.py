@@ -4,6 +4,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from qtoolkit.core.data_objects import CancelResult, QJob, QResources, SubmissionResult
+from qtoolkit.core.exceptions import UnsupportedResourcesError
 from qtoolkit.io.shell import ShellIO
 
 if TYPE_CHECKING:
@@ -36,7 +37,7 @@ def set_name_out(
 
 
 class BaseQueueManager:
-    """Methods that build shell lines, shared by QueueManager and CloudQueueManager."""
+    """Methods that build shell lines, shared by QueueManager and APIQueueManager."""
 
     def get_pre_run(self, pre_run: str | list[str] | None) -> str:
         if isinstance(pre_run, list | tuple):
@@ -142,6 +143,22 @@ class QueueManager(BaseQueueManager):
         if dir_path:
             return f"cd {dir_path}"
         return ""
+
+    def set_job_options(
+        self,
+        resources: dict | QResources,
+        name: str,
+        out_fpath: str | Path,
+        err_fpath: str | Path,
+    ) -> dict | QResources:
+        """Return ``resources`` with the name and the output files of the job."""
+        if not isinstance(resources, dict | QResources):
+            raise UnsupportedResourcesError(
+                f"{type(self.scheduler_io).__name__} does not support "
+                f"{type(resources).__name__} resources. Use a dict or QResources."
+            )
+        set_name_out(resources, name, out_fpath=out_fpath, err_fpath=err_fpath)
+        return resources
 
     def submit(
         self,

@@ -138,3 +138,26 @@ def test_check_environment_pre_run_with_comment(tmp_path):
     )
 
     assert _check_environment(worker=worker, host=LocalHost()) is None
+
+
+def test_check_worker_cloud(cloud_worker_dict):
+    from qtoolkit.core.data_objects import QCloudResources, QResources
+
+    from jobflow_remote.config.base import CloudWorker
+    from jobflow_remote.config.helper import check_worker
+
+    def check(**kwargs):
+        return check_worker(CloudWorker(**{**cloud_worker_dict, **kwargs}))
+
+    assert check() == (None, None)
+    assert check(resources=QCloudResources(vcpus=2).as_dict()) == (None, None)
+    # the job queue can be set for each job
+    assert check(scheduler_kwargs={"region_name": "us-east-1"}) == (None, None)
+
+    for kwargs, error in (
+        ({"storage_kwargs": {"bucket": "missing"}}, "S3 bucket 'missing'"),
+        ({"resources": QResources(processes=1).as_dict()}, "QResources"),
+        ({"resources": QCloudResources(time_limit=10).as_dict()}, "60"),
+        ({"scheduler_username": "user"}, "user"),
+    ):
+        assert error in check(**kwargs)[0]
