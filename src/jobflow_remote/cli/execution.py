@@ -1,10 +1,11 @@
 from typing import Annotated
 
 import typer
+from monty.json import MontyDecoder
 
 from jobflow_remote.cli.jf import app
 from jobflow_remote.cli.jfr_typer import JFRTyper
-from jobflow_remote.jobs.run import run_batch_jobs, run_remote_job
+from jobflow_remote.jobs.run import run_batch_jobs, run_cloud_job, run_remote_job
 
 app_execution = JFRTyper(
     name="execution",
@@ -26,6 +27,26 @@ def run(
 ) -> None:
     """Run the Job in the selected folder based on the job files."""
     run_remote_job(run_dir)
+
+
+@app_execution.command(name="run-cloud")
+def run_cloud(
+    storage: Annotated[
+        str, typer.Argument(help="The cloud storage, serialized as JSON")
+    ],
+    storage_dir: Annotated[
+        str, typer.Argument(help="The path to the job folder in the storage")
+    ],
+    local_dir: Annotated[
+        str,
+        typer.Argument(
+            help="Folder in the container under which the job folder is created, "
+            "with the same path as in the storage. The job folder is kept after the job.",
+        ),
+    ],
+) -> None:
+    """Download the input of a job from cloud storage, run the job, and upload the folder."""
+    run_cloud_job(MontyDecoder().decode(storage), storage_dir, local_dir)
 
 
 @app_execution.command()

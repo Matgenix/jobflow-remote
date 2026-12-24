@@ -16,7 +16,7 @@ import uuid
 from collections import OrderedDict, defaultdict
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 
 from monty.json import MontyDecoder
 from qtoolkit.core.data_objects import QState, SubmissionStatus
@@ -40,6 +40,7 @@ from jobflow_remote.jobs.data import (
     RemoteError,
 )
 from jobflow_remote.jobs.state import BatchState, JobState
+from jobflow_remote.remote.api_queue import APIQueueManager, build_queue_manager
 from jobflow_remote.remote.data import (
     get_job_path,
     get_local_data_path,
@@ -58,7 +59,7 @@ from jobflow_remote.utils.schedule import SafeScheduler
 if TYPE_CHECKING:
     from jobflow.core.store import JobStore
 
-    from jobflow_remote.remote.host import BaseHost
+    from jobflow_remote.remote.transfer import BaseTransfer
     from jobflow_remote.utils.db import MongoLock
 
 logger = logging.getLogger(__name__)
@@ -121,9 +122,9 @@ class Runner:
         self.workers: dict[str, WorkerBase] = self.project.workers
         # Build the dictionary of hosts. The reference is the worker name.
         # If two hosts match, use the same instance
-        self.hosts: dict[str, BaseHost] = {}
+        self.hosts: dict[str, BaseTransfer] = {}
         for wname, w in self.workers.items():
-            new_host = w.get_host()
+            new_host = w.get_transfer_backend()
             for host in self.hosts.values():
                 if new_host == host:
                     self.hosts[wname] = host
@@ -133,11 +134,11 @@ class Runner:
         self.limited_workers = {
             name: {"max": w.max_jobs, "current": 0}
             for name, w in self.workers.items()
-            if w.max_jobs and not w.batch
+            if w.max_jobs and not w.is_batch
         }
         self.batch_workers = {}
         for wname, w in self.workers.items():
-            if w.batch is not None:
+            if w.is_batch:
                 self.batch_workers[wname] = RemoteBatchManager(
                     self.hosts[wname], w.batch.jobs_handle_dir
                 )
@@ -212,7 +213,7 @@ class Runner:
             )
         return self.workers[worker_name]
 
-    def get_host(self, worker_name: str) -> BaseHost:
+    def get_host(self, worker_name: str) -> BaseTransfer:
         """
         Get the host associated to a worker from the pool of hosts instantiated
         by the Runner.
@@ -231,7 +232,7 @@ class Runner:
             host.connect()
         return host
 
-    def get_queue_manager(self, worker_name: str) -> QueueManager:
+    def get_queue_manager(self, worker_name: str) -> QueueManager | APIQueueManager:
         """
         Get an instance of the queue manager associated to a worker, based on its host.
 
@@ -242,11 +243,11 @@ class Runner:
 
         Returns
         -------
-             An instance of the QueueManager associated to the worker.
+             An instance of the QueueManager or APIQueueManager associated to the worker.
         """
         if worker_name not in self.queue_managers:
             worker = self.get_worker(worker_name)
-            self.queue_managers[worker_name] = QueueManager(
+            self.queue_managers[worker_name] = build_queue_manager(
                 worker.get_scheduler_io(), self.get_host(worker_name)
             )
         return self.queue_managers[worker_name]
@@ -732,7 +733,9 @@ class Runner:
         # serializer could undergo refactoring and this could break deserialization
         # of older FWs. It is set in the FireTask at runtime.
         remote_store = get_remote_store(
-            store=store, work_dir=remote_path, config_dict=self.project.remote_jobstore
+            store=store,
+            work_dir=worker.get_remote_store_dir(remote_path),
+            config_dict=self.project.remote_jobstore,
         )
 
         created = host.mkdir(remote_path)
@@ -780,8 +783,7 @@ class Runner:
 
         remote_path = Path(doc["run_dir"])
 
-        execution_cmd = worker.execution_cmd or "jf -fe execution run {}"
-        script_commands = [execution_cmd.format(remote_path)]
+        script_commands = [worker.get_execution_cmd(remote_path)]
 
         queue_manager = self.get_queue_manager(worker_name)
         qout_fpath = remote_path / OUT_FNAME
@@ -804,7 +806,7 @@ class Runner:
             set_name_out(
                 resources, job_dict["name"], out_fpath=qout_fpath, err_fpath=qerr_fpath
             )
-            shell_manager = queue_manager.get_shell_manager()
+            shell_manager = cast("QueueManager", queue_manager).get_shell_manager()
             shell_manager.write_submission_script(
                 commands=script_commands,
                 pre_run=exec_config.pre_run,
@@ -825,14 +827,11 @@ class Runner:
                 }
             }
         else:
-            # decode in case it contains a QResources. It was not deserialized before.
+            # decode in case it contains a QResources or a QCloudResources.
             resources = (
                 MontyDecoder().process_decoded(doc["resources"])
-                or worker.resources
+                or worker.get_resources()
                 or {}
-            )
-            set_name_out(
-                resources, job_dict["name"], out_fpath=qout_fpath, err_fpath=qerr_fpath
             )
 
             pre_run = worker.pre_run or ""
@@ -842,6 +841,9 @@ class Runner:
             if exec_config.post_run:
                 post_run += "\n" + exec_config.post_run
 
+            resources = queue_manager.set_job_options(
+                resources, job_dict["name"], out_fpath=qout_fpath, err_fpath=qerr_fpath
+            )
             submit_result = queue_manager.submit(
                 commands=script_commands,
                 pre_run=pre_run,
@@ -850,7 +852,6 @@ class Runner:
                 export=exec_config.export,
                 modules=exec_config.modules,
                 work_dir=remote_path,
-                create_submit_dir=False,
             )
 
             if submit_result.status == SubmissionStatus.FAILED:
@@ -933,9 +934,11 @@ class Runner:
                     logger.warning(err_msg)
 
             # download the queue files first, so if an error is triggered
-            # afterwards they can be inserted in the DB
-            for fn in ("queue.out", "queue.err"):
-                download_file(fn, mandatory=False)
+            # afterwards they can be inserted in the DB. Cloud workers have no
+            # queue files. The cloud scheduler keeps stdout and stderr in its logs.
+            if not worker.is_cloud:
+                for fn in ("queue.out", "queue.err"):
+                    download_file(fn, mandatory=False)
 
             # only the output file is mandatory. If the others are missing
             # it will be dealt with by the complete. The output file may contain
@@ -1063,6 +1066,17 @@ class Runner:
                     logger.debug(
                         f"remote job with id {remote_doc['process_id']} is running"
                     )
+                elif (
+                    worker.is_cloud
+                    and qstate == QState.QUEUED
+                    and doc["state"] == JobState.RUNNING.value
+                ):
+                    # The cloud scheduler queued the job again for a new attempt,
+                    # e.g. after a Spot reclaim on AWS Batch.
+                    next_state = JobState.SUBMITTED
+                    logger.info(
+                        f"remote job with id {remote_doc['process_id']} is queued again for a new attempt"
+                    )
                 elif qstate in [None, QState.DONE, QState.FAILED]:
                     # if the worker is local go directly to DOWNLOADED, as files
                     # are not copied locally
@@ -1167,7 +1181,7 @@ class Runner:
         logger.debug("update batch jobs")
         for worker_name, batch_manager in self.batch_workers.items():
             worker = self.get_worker(worker_name)
-            queue_manager = self.get_queue_manager(worker_name)
+            queue_manager = cast("QueueManager", self.get_queue_manager(worker_name))
             # first check the processes that are running from the folder
             # and set them to running if needed
             running_jobs = self.batch_update_running_jobs(
@@ -1497,7 +1511,7 @@ class Runner:
             f"submitting {n_processes_to_submit} batch jobs for worker {worker_name}"
         )
         for _ in range(n_processes_to_submit):
-            resources = worker.resources or {}
+            resources = worker.get_resources() or {}
             batch_uid = suuid()
             remote_path = Path(get_job_path(batch_uid, None, worker.batch.work_dir))
             qout_fpath = remote_path / OUT_FNAME

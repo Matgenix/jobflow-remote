@@ -819,3 +819,33 @@ def test_todir(job_controller, one_job, run_check_cli):
         cli_input="exit",
         required_out=["Connecting to worker test_local_worker"],
     )
+
+
+def test_cloud_worker(cloud_worker, job_controller, runner, tmp_dir, run_check_cli):
+    from qtoolkit.core.data_objects import QCloudResources
+
+    from jobflow_remote import submit_flow
+    from jobflow_remote.testing import add, write_file
+
+    submit_flow(write_file(42), worker="test_cloud_worker")
+    runner.run_one_job(db_id="1")
+
+    run_check_cli(["job", "files", "ls", "1"], required_out="results.txt")
+    run_check_cli(["job", "files", "get", "1", "results.txt"])
+    with open("results.txt") as f:
+        assert f.read() == "42"
+
+    # no queue files and no shell on a cloud worker
+    run_check_cli(["job", "queue-out", "1"], required_out="cloud logs", error=True)
+    run_check_cli(["job", "todir", "1"], required_out="interactive shell", error=True)
+
+    run_check_cli(
+        ["project", "check", "-w", "test_cloud_worker"],
+        required_out="✓ Worker test_cloud_worker",
+    )
+
+    submit_flow(add(1, 2), worker="test_cloud_worker")
+    set_resources = ["job", "set", "resources", "-did", "2", '{"vcpus": 2}']
+    run_check_cli([*set_resources, "-qcr"], required_out="1 jobs modified")
+    assert job_controller.get_job_doc(db_id="2").resources == QCloudResources(vcpus=2)
+    run_check_cli([*set_resources, "-qcr", "-qr"], error=True)
