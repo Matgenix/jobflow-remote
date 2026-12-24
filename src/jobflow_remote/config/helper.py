@@ -193,9 +193,9 @@ def check_worker(
             resources = worker.get_resources()
             if resources and not isinstance(resources, dict):
                 scheduler_io.check_convert_qresources(resources)
-            queue = getattr(scheduler_io, "job_queue", None)
-            if queue or worker.scheduler_username:
-                scheduler_io.get_jobs_list(queue=queue, user=worker.scheduler_username)
+            # AWS Batch needs a job queue to list the jobs.
+            if getattr(scheduler_io, "job_queue", True) or worker.scheduler_username:
+                scheduler_io.get_jobs_list(user=worker.scheduler_username)
         except Exception:
             exc = traceback.format_exc()
             return f"Error while testing cloud worker:\n {exc}", None
