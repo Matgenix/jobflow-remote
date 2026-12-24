@@ -1074,7 +1074,7 @@ pulled before.
              "qtoolkit[aws] @ git+https://github.com/Matgenix/qtoolkit.git@develop" \
              "atomate2[pheasy,ase]" "f90nml>=1.3.1" "h5py>=3.6.0" "numba>=0.58.1" \
              "scikit-learn>=1.0.2" "spglib>=1.16.3" && \
-           pip install --no-deps "pheasy @ git+https://gitlab.com/hpsahasrabuddhe/pheasy.git@9f24162a4ed0f0ab8911d382fd2617944aade55d"
+           pip install --no-deps "pheasy @ git+https://gitlab.com/hpsahasrabuddhe/pheasy.git@4c054baf2abf06a7e002f492004bea3686475222"
        RUN python -c "from mace.calculators import mace_mp; mace_mp(model='medium-omat-0', device='cpu')"
 
        WORKDIR /tmp/jf_run
