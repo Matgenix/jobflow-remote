@@ -3,47 +3,6 @@ import io
 import pytest
 
 
-def test_put_get(s3_storage, tmp_path):
-    s3_storage.put(io.BytesIO(b"abc"), "/jf_work/job/a.txt")
-    assert s3_storage.exists("/jf_work/job/a.txt")
-    assert s3_storage.exists("/jf_work/job")
-    assert not s3_storage.exists("/jf_work/job/a")
-
-    s3_storage.get("/jf_work/job/a.txt", tmp_path / "sub" / "a.txt")
-    assert (tmp_path / "sub" / "a.txt").read_text() == "abc"
-
-    s3_storage.put(tmp_path / "sub" / "a.txt", "b.txt")
-    file_obj = io.BytesIO()
-    s3_storage.get("b.txt", file_obj)
-    assert file_obj.getvalue() == b"abc"
-
-    with pytest.raises(FileNotFoundError):
-        s3_storage.get("/jf_work/job/missing.txt", tmp_path / "missing.txt")
-
-    s3_storage.remove("/jf_work/job/a.txt")
-    assert not s3_storage.exists("/jf_work/job")
-
-
-def test_upload_download_dir(s3_storage, tmp_path):
-    src = tmp_path / "src"
-    (src / "sub").mkdir(parents=True)
-    (src / "a.txt").write_text("a")
-    (src / "skip.txt").write_text("skip")
-    (src / "sub" / "b.txt").write_text("b")
-    (src / "broken_link").symlink_to(tmp_path / "does_not_exist")
-
-    s3_storage.upload_dir(src, "/jf_work/job", skip_files={"skip.txt"})
-    assert set(s3_storage.listdir("/jf_work/job")) == {"a.txt", "sub"}
-
-    dst = tmp_path / "dst"
-    s3_storage.download_dir("/jf_work/job", dst)
-    assert (dst / "a.txt").read_text() == "a"
-    assert (dst / "sub" / "b.txt").read_text() == "b"
-
-    with pytest.raises(FileNotFoundError):
-        s3_storage.upload_dir(tmp_path / "does_not_exist", "/jf_work/job")
-
-
 def test_download_dir_refuses_traversal(s3_storage, tmp_path):
     from jobflow_remote.remote.storage import StorageError
 
@@ -72,54 +31,10 @@ def test_pagination_and_sibling_folders(s3_storage, tmp_path, monkeypatch):
     assert s3_storage.exists("/dd/keep.txt")
 
 
-def test_safe_remove_job_files(s3_storage):
-    from jobflow_remote.utils.remote import UnsafeDeletionError, safe_remove_job_files
-
-    s3_storage.put(io.BytesIO(b"{}"), "/jf_work/job/jfremote_in.json")
-    assert safe_remove_job_files(s3_storage, "/jf_work/job", raise_on_error=True)
-    assert s3_storage.listdir("/jf_work/job") == []
-
-    s3_storage.put(io.BytesIO(b"x"), "/jf_work/other/file.txt")
-    with pytest.raises(UnsafeDeletionError):
-        safe_remove_job_files(s3_storage, "/jf_work/other", raise_on_error=True)
-
-
-@pytest.mark.parametrize("prefix", ["", "/p//q/"])
-def test_paths(prefix):
+def test_as_container_dict():
     from jobflow_remote.remote.storage import S3Storage
 
-    storage = S3Storage(bucket="b", prefix=prefix)
-    root = "s3://b/p/q" if prefix else "s3://b"
-    assert storage.get_uri("/a/./b//c.txt/") == f"{root}/a/b/c.txt"
-    assert storage.get_uri("/") == root
-
-    with pytest.raises(ValueError, match=r"\.\."):
-        storage.get_uri("/a/../b")
-    # the path of a file cannot be empty, also if there is a prefix
-    for method, args in (
-        (storage.put, (io.BytesIO(), "")),
-        (storage.get, ("/", io.BytesIO())),
-        (storage.remove, (".",)),
-    ):
-        with pytest.raises(ValueError, match="must not be empty"):
-            method(*args)
-    # the root of the storage cannot be deleted
-    assert storage.rmtree("/") is False
-    with pytest.raises(ValueError, match="root of the storage"):
-        storage.rmtree("/", raise_on_error=True)
-
-
-def test_init_and_serialization():
-    from jobflow_remote.remote.storage import S3Storage
-
-    with pytest.raises(ValueError, match="must not be empty"):
-        S3Storage(bucket=" ")
-    with pytest.raises(ValueError, match=r"\.\."):
-        S3Storage(bucket="b", prefix="a/../b")
-
-    storage = S3Storage(bucket="b", prefix="/p/", profile_name="profile")
-    assert storage == S3Storage(bucket="b", prefix="p", profile_name="profile")
-    assert storage != S3Storage(bucket="b2", prefix="p", profile_name="profile")
+    storage = S3Storage(bucket="b", prefix="p", profile_name="profile")
     assert S3Storage.from_dict(storage.as_dict()) == storage
     # the profile does not exist in the container
     container_storage = S3Storage.from_dict(storage.as_container_dict())

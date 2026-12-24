@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import logging
-import os
 import traceback
 from pathlib import Path
 from typing import IO, Any
@@ -42,20 +41,9 @@ class GCSStorage(BaseCloudStorage):
         Name of the bucket.
     prefix
         Optional prefix prepended to all the paths. The separator is always ``/``.
-    project_id
-        ID of the Google Cloud project (falls back to the project of the environment
-        if ``None``).
     """
 
-    def __init__(
-        self, bucket: str, prefix: str = "", project_id: str | None = None
-    ) -> None:
-        if not bucket.strip():
-            raise ValueError("bucket must not be empty.")
-        self.bucket = bucket.strip()
-        self.prefix = normalize_path(prefix or "")
-        self.project_id = project_id
-        self._client: Any = None
+    uri_scheme = "gs"
 
     def _get_client(self) -> Any:
         """Return the Google Cloud Storage client, created on the first call."""
@@ -69,23 +57,18 @@ class GCSStorage(BaseCloudStorage):
                 )
                 raise ImportError(msg) from exc
             try:
-                self._client = storage.Client(project=self.project_id)
-            except (OSError, *_GCS_ERRORS) as exc:  # type: ignore[misc]
-                # An OSError is raised if there is no project in the environment.
+                # The requests for the objects of a bucket do not need a project.
+                self._client = storage.Client(project=None)
+            except _GCS_ERRORS as exc:
                 raise StorageError(
                     f"Failed to create the Google Cloud Storage client: {exc}"
                 ) from exc
         return self._client
 
-    def _to_key(self, path: str | Path) -> str:
-        """Return the name of the object of ``path``."""
-        return normalize_path(f"{self.prefix}/{path}")
-
     def _get_blob(self, path: str | Path) -> Any:
-        """Return the object of a file, whose ``path`` cannot be empty."""
-        if not normalize_path(path):
-            raise ValueError("The path of a file in the storage must not be empty.")
-        return self._get_client().bucket(self.bucket).blob(self._to_key(path))
+        """Return the object of the file ``path``."""
+        key = self._to_file_key(path)
+        return self._get_client().bucket(self.bucket).blob(key)
 
     def _list_blobs(self, path: str | Path, **kwargs) -> Any:
         """Return an iterator over the objects in the folder ``path``."""
@@ -93,23 +76,6 @@ class GCSStorage(BaseCloudStorage):
         return self._get_client().list_blobs(
             self.bucket, prefix=f"{key}/" if key else None, **kwargs
         )
-
-    def get_uri(self, path: str | Path) -> str:
-        key = self._to_key(path)
-        if key:
-            return f"gs://{self.bucket}/{key}"
-        return f"gs://{self.bucket}"
-
-    def connect(self) -> None:
-        self._get_client()
-
-    def close(self) -> bool:
-        self._client = None
-        return True
-
-    @property
-    def is_connected(self) -> bool:
-        return self._client is not None
 
     def put(self, src: str | Path | IO[bytes], dst: str | Path) -> None:
         blob = self._get_blob(dst)
@@ -177,8 +143,10 @@ class GCSStorage(BaseCloudStorage):
             logger.error(msg)
             return False
         try:
-            for blob in list(self._list_blobs(path)):
-                blob.delete()
+            # A missing object is ignored, as in ``remove``.
+            self._get_client().bucket(self.bucket).delete_blobs(
+                list(self._list_blobs(path)), on_error=lambda _blob: None
+            )
         except _GCS_ERRORS as exc:
             msg = f"Failed to delete {self.get_uri(path)}: {exc}"
             if raise_on_error:
@@ -186,23 +154,6 @@ class GCSStorage(BaseCloudStorage):
             logger.warning(msg)
             return False
         return True
-
-    def upload_dir(
-        self,
-        local_dir: str | Path,
-        remote_dir: str | Path,
-        skip_files: set[str] | None = None,
-    ) -> None:
-        base_local = Path(local_dir).resolve()
-        if not base_local.is_dir():
-            raise FileNotFoundError(f"Local directory does not exist: {base_local}")
-        for root, _dirs, files in os.walk(base_local):
-            for fname in files:
-                fpath = Path(root) / fname
-                rel = fpath.relative_to(base_local).as_posix()
-                # Skip broken symlinks and special files (sockets/FIFOs).
-                if fpath.is_file() and rel not in (skip_files or ()):
-                    self.put(fpath, f"{remote_dir}/{rel}")
 
     def download_dir(self, remote_dir: str | Path, local_dir: str | Path) -> None:
         base_local = Path(local_dir).resolve()
@@ -232,15 +183,3 @@ class GCSStorage(BaseCloudStorage):
         except Exception:
             return f"Error accessing Google Cloud Storage bucket '{self.bucket}':\n{traceback.format_exc()}"
         return None
-
-    def __eq__(self, other: object) -> bool:
-        if not isinstance(other, GCSStorage):
-            return False
-        return (
-            self.bucket == other.bucket
-            and self.prefix == other.prefix
-            and self.project_id == other.project_id
-        )
-
-    def __hash__(self) -> int:
-        return hash((self.bucket, self.prefix, self.project_id))

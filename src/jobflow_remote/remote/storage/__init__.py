@@ -4,7 +4,7 @@ from jobflow_remote.remote.storage.s3 import S3Storage
 
 # The keys are the possible values of storage_type in CloudWorker.
 cloud_storage_mapping: dict[str, type[BaseCloudStorage]] = {
-    "gcs": GCSStorage,
+    "gcs": GCSStorage,  # type: ignore[type-abstract]
     "s3": S3Storage,
 }
 

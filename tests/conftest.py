@@ -349,7 +349,7 @@ def gcs_storage(monkeypatch):
         "localhost", port, in_memory=True, default_bucket="jf-bucket"
     )
     server.start()
-    yield GCSStorage(bucket="jf-bucket", prefix="proj", project_id="jf-project")
+    yield GCSStorage(bucket="jf-bucket", prefix="proj")
     server.stop()
 
 
