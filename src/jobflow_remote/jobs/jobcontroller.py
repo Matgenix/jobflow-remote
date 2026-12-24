@@ -24,7 +24,8 @@ from monty.json import MontyDecoder
 from monty.serialization import loadfn
 from packaging.version import Version
 from packaging.version import parse as parse_version
-from qtoolkit.core.data_objects import CancelStatus, QResources
+from qtoolkit.core.data_objects import CancelStatus
+from qtoolkit.core.exceptions import UnsupportedResourcesError
 
 import jobflow_remote
 from jobflow_remote.config.base import ConfigError, ExecutionConfig, Project
@@ -40,6 +41,7 @@ from jobflow_remote.jobs.data import (
     JobDoc,
     JobInfo,
     RemoteError,
+    ResourcesType,
     get_initial_batch_doc_dict,
     get_initial_flow_doc_dict,
     get_initial_job_doc_dict,
@@ -56,13 +58,13 @@ from jobflow_remote.jobs.state import (
     FlowState,
     JobState,
 )
+from jobflow_remote.remote.api_queue import build_queue_manager
 from jobflow_remote.remote.data import (
     get_local_data_path,
     get_remote_store,
     get_remote_store_filenames,
     update_store,
 )
-from jobflow_remote.remote.queue import QueueManager
 from jobflow_remote.utils.data import (
     check_valid_uuid,
     deep_merge_dict,
@@ -2365,7 +2367,7 @@ class JobController:
         self,
         worker: str | None = None,
         exec_config: str | ExecutionConfig | dict | None = None,
-        resources: dict | QResources | None = None,
+        resources: ResourcesType = None,
         priority: int | None = None,
         update: bool = True,
         job_ids: tuple[str, int] | list[tuple[str, int]] | None = None,
@@ -2392,7 +2394,7 @@ class JobController:
             The name of the exec_config to set or an explicit value of
             ExecutionConfig or dict.
         resources
-            The resources to be set, either as a dict or a QResources instance.
+            The resources to be set, as a dict, QResources, or QCloudResources instance.
         priority
             The priority of the Job.
         update
@@ -2481,7 +2483,7 @@ class JobController:
                 set_dict["exec_config"] = exec_config
 
         if resources:
-            if isinstance(resources, QResources):
+            if not isinstance(resources, dict):
                 resources = resources.as_dict()
                 # if passing a QResources it is pointless to update
                 # all the keywords will be overwritten and if the previous
@@ -3171,7 +3173,7 @@ class JobController:
         if self.project:
             for wname, worker_data in self.project.workers.items():
                 try:
-                    if worker_data.batch is not None:
+                    if worker_data.is_batch:
                         host = worker_data.get_host()
                         host.connect()
                         batch_manager = RemoteBatchManager(
@@ -3750,7 +3752,7 @@ class JobController:
         worker: str,
         allow_external_references: bool = False,
         exec_config: ExecutionConfig | None = None,
-        resources: dict | QResources | None = None,
+        resources: ResourcesType = None,
         priority: int = 0,
         jobstore: str | None = None,
     ) -> list[str]:
@@ -3825,7 +3827,7 @@ class JobController:
         worker: str,
         response_type: DynamicResponseType,
         exec_config: ExecutionConfig | None = None,
-        resources: QResources | None = None,
+        resources: ResourcesType = None,
         priority: int = 0,
         stopped: bool = False,
     ) -> None:
@@ -4689,7 +4691,7 @@ class JobController:
             error = None
             try:
                 yield lock
-            except ConfigError:
+            except (ConfigError, TypeError, UnsupportedResourcesError):
                 error = traceback.format_exc()
                 warnings.warn(error, stacklevel=2)
                 no_retry = True
@@ -4963,7 +4965,7 @@ class JobController:
             worker = self.project.workers[job_doc["worker"]]
             host = shared_hosts.get_host(job_doc["worker"])
 
-            queue_manager = QueueManager(worker.get_scheduler_io(), host)
+            queue_manager = build_queue_manager(worker.get_scheduler_io(), host)
             cancel_result = queue_manager.cancel(queue_process_id)
             if cancel_result.status != CancelStatus.SUCCESSFUL:
                 raise RuntimeError(

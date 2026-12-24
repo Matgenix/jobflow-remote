@@ -1,11 +1,13 @@
 from __future__ import annotations
 
 import abc
+import json
 import logging
+import shlex
 import traceback
 from enum import Enum
 from pathlib import Path
-from typing import Annotated, Any, Literal
+from typing import TYPE_CHECKING, Annotated, Any, Literal
 
 from jobflow import JobStore
 from maggma.stores import MongoStore
@@ -19,10 +21,24 @@ from pydantic import (
     field_validator,
     model_validator,
 )
+from qtoolkit.core.data_objects import QResources
 from qtoolkit.io import BaseSchedulerIO, scheduler_mapping
 
+try:
+    from qtoolkit.api import api_scheduler_mapping
+    from qtoolkit.api.base import BaseAPISchedulerIO
+    from qtoolkit.core.data_objects import BaseQResources
+except ImportError:  # pragma: no cover - older qtoolkit releases
+    BaseAPISchedulerIO = None
+    BaseQResources = QResources
+    api_scheduler_mapping = {}
+
 from jobflow_remote.remote.host import BaseHost, LocalHost, RemoteHost
+from jobflow_remote.remote.storage import BaseCloudStorage, cloud_storage_mapping
 from jobflow_remote.utils.data import store_from_dict
+
+if TYPE_CHECKING:
+    from jobflow_remote.remote.transfer import BaseTransfer
 
 DEFAULT_JOBSTORE = {"docs_store": {"type": "MemoryStore"}}
 
@@ -165,14 +181,6 @@ class WorkerBase(BaseModel):
         description="The discriminator field to determine the worker type"
     )
 
-    scheduler_type: str | dict = Field(
-        description="Type of the scheduler. Either a string depending on the values supported by QToolKit "
-        "or a serialized representation of a (subclass of) BaseSchedulerIO"
-    )
-    work_dir: Path = Field(
-        description="Absolute path of the directory of the worker where subfolders for "
-        "executing the calculation will be created"
-    )
     resources: dict | None = Field(
         None,
         description="A dictionary defining the default resources requested to the "
@@ -193,30 +201,16 @@ class WorkerBase(BaseModel):
         "the execution directory and it is mandatory. Change only for specific needs (e.g. the"
         "jf command needs to be executed in a container).",
     )
-    timeout_execute: int = Field(
-        60,
-        description="Timeout for the execution of the commands in the worker "
-        "(e.g. submitting a job)",
-    )
     max_jobs: int | None = Field(
         None,
         description="The maximum number of jobs that can be submitted to the queue.",
         ge=0,
-    )
-    batch: BatchConfig | None = Field(
-        None,
-        description="Options for batch execution. If define the worker will be considered a batch worker",
     )
     scheduler_username: str | None = Field(
         None,
         description="If defined, the list of jobs running on the worker will be fetched based on the"
         "username instead that from the list of job ids. May be necessary for some "
         "scheduler_type (e.g. SGE)",
-    )
-    sanitize_command: bool = Field(
-        default=False,
-        description="Sanitize the output of commands in case of failures due to spurious text produced"
-        "by the worker shell.",
     )
     delay_download: int | None = Field(
         default=None,
@@ -226,29 +220,27 @@ class WorkerBase(BaseModel):
     )
     model_config = ConfigDict(extra="forbid")
 
-    @field_validator("scheduler_type")
     @classmethod
-    def check_scheduler_type(cls, scheduler_type: str | dict) -> str | dict:
-        """Validator to set the default of scheduler_type."""
-        if isinstance(scheduler_type, str) and scheduler_type not in scheduler_mapping:
-            raise ValueError(f"Unknown scheduler type {scheduler_type}")
+    def _validate_scheduler_type(
+        cls,
+        scheduler_type: str | dict,
+        mapping: dict,
+        expected_cls: Any,
+        label: str,
+    ) -> str | dict:
+        if isinstance(scheduler_type, str) and scheduler_type not in mapping:
+            raise ValueError(f"Unknown {label} type {scheduler_type}")
         if isinstance(scheduler_type, dict):
             try:
                 sched = MontyDecoder().process_decoded(scheduler_type)
             except Exception as exc:
                 raise ValueError(f"Invalid serialized MSONable object: {exc}") from exc
-            if not isinstance(sched, BaseSchedulerIO):
+            if not isinstance(sched, expected_cls):
                 raise ValueError(  # noqa: TRY004
-                    "The scheduler_type should either be a str or an as_dict of a subclass of BaseSchedulerIO"
+                    f"The scheduler_type should either be a str or an as_dict of a "
+                    f"subclass of {expected_cls.__name__}"
                 )
         return scheduler_type
-
-    @field_validator("work_dir")
-    @classmethod
-    def check_work_dir(cls, v) -> Path:
-        if not v.is_absolute():
-            raise ValueError("`work_dir` must be an absolute path")
-        return v
 
     @field_validator("execution_cmd")
     @classmethod
@@ -260,23 +252,40 @@ class WorkerBase(BaseModel):
             )
         return v
 
-    def get_scheduler_io(self) -> BaseSchedulerIO:
-        """
-        Get the BaseSchedulerIO from QToolKit depending on scheduler_type.
+    @field_validator("resources")
+    @classmethod
+    def check_resources(cls, v) -> dict | None:
+        """Check that serialized resources are a QResources or a QCloudResources."""
+        if v:
+            try:
+                resources = MontyDecoder().process_decoded(v)
+            except Exception as exc:
+                raise ValueError(f"Invalid serialized `resources`: {exc}") from exc
+            if not isinstance(resources, dict | BaseQResources):
+                raise ValueError(
+                    "`resources` must be a dict or a serialized QResources or QCloudResources"
+                )
+        return v
 
-        Returns
-        -------
-        The instance of the scheduler_type.
-        """
-        if isinstance(self.scheduler_type, str):
-            if self.scheduler_type not in scheduler_mapping:
-                raise ConfigError(f"Unknown scheduler type {self.scheduler_type}")
-            return scheduler_mapping[self.scheduler_type]()
-        return MontyDecoder().process_decoded(self.scheduler_type)
+    def get_resources(self) -> dict | BaseQResources | None:
+        """Return the default resources, deserialized if they are a serialized object."""
+        return MontyDecoder().process_decoded(self.resources)
 
     @abc.abstractmethod
-    def get_host(self) -> BaseHost:
-        """Return the Host object used in the Worker."""
+    def get_scheduler_io(self) -> BaseSchedulerIO | BaseAPISchedulerIO:
+        """Return the qtoolkit scheduler of the worker."""
+
+    @abc.abstractmethod
+    def get_transfer_backend(self) -> BaseTransfer:
+        """Return the host or cloud storage used to transfer the files of this worker."""
+
+    def get_execution_cmd(self, run_dir: str | Path) -> str:
+        """Return the command that runs the Job in ``run_dir``."""
+        return (self.execution_cmd or "jf -fe execution run {}").format(run_dir)
+
+    def get_remote_store_dir(self, run_dir: str | Path) -> str | Path:
+        """Return the folder of the files of the remote store, as the Job sees it."""
+        return run_dir
 
     @property
     @abc.abstractmethod
@@ -295,11 +304,82 @@ class WorkerBase(BaseModel):
         return self.type == "local"
 
     @property
+    def is_cloud(self) -> bool:
+        return self.type == "cloud"
+
+    @property
+    def is_batch(self) -> bool:
+        return False
+
+
+class HostWorker(WorkerBase):
+    """Base class for the workers that execute commands on a host."""
+
+    scheduler_type: str | dict = Field(
+        description="Type of the scheduler. Either a string depending on the values supported by QToolKit "
+        "or a serialized representation of a (subclass of) BaseSchedulerIO"
+    )
+    work_dir: Path = Field(
+        description="Absolute path of the directory of the worker where subfolders for "
+        "executing the calculation will be created"
+    )
+    timeout_execute: int = Field(
+        60,
+        description="Timeout for the execution of the commands in the worker "
+        "(e.g. submitting a job)",
+    )
+    batch: BatchConfig | None = Field(
+        None,
+        description="Options for batch execution. If define the worker will be considered a batch worker",
+    )
+    sanitize_command: bool = Field(
+        default=False,
+        description="Sanitize the output of commands in case of failures due to spurious text produced"
+        "by the worker shell.",
+    )
+
+    @field_validator("scheduler_type")
+    @classmethod
+    def check_scheduler_type(cls, scheduler_type: str | dict) -> str | dict:
+        """Validator to check scheduler_type."""
+        return cls._validate_scheduler_type(
+            scheduler_type, scheduler_mapping, BaseSchedulerIO, "scheduler"
+        )
+
+    @field_validator("work_dir")
+    @classmethod
+    def check_work_dir(cls, v) -> Path:
+        if not v.is_absolute():
+            raise ValueError("`work_dir` must be an absolute path")
+        return v
+
+    def get_scheduler_io(self) -> BaseSchedulerIO:
+        """
+        Get the scheduler IO from QToolKit depending on scheduler_type.
+
+        Returns
+        -------
+        The instance of the scheduler_type.
+        """
+        if isinstance(self.scheduler_type, str):
+            if self.scheduler_type not in scheduler_mapping:
+                raise ConfigError(f"Unknown scheduler type {self.scheduler_type}")
+            return scheduler_mapping[self.scheduler_type]()
+        return MontyDecoder().process_decoded(self.scheduler_type)
+
+    @abc.abstractmethod
+    def get_host(self) -> BaseHost:
+        """Return the Host object used in the Worker."""
+
+    def get_transfer_backend(self) -> BaseHost:
+        return self.get_host()
+
+    @property
     def is_batch(self) -> bool:
         return self.batch is not None
 
 
-class LocalWorker(WorkerBase):
+class LocalWorker(HostWorker):
     """
     Worker representing the local host.
 
@@ -383,7 +463,7 @@ class ConnectionData(BaseModel):
         return connect_kwargs
 
 
-class BaseRemoteWorker(WorkerBase):
+class BaseRemoteWorker(HostWorker):
     """
     Base class for workers that connect to remote hosts via SSH.
 
@@ -605,8 +685,148 @@ class SeparatedTransferWorker(BaseRemoteWorker):
         )
 
 
+class CloudWorker(WorkerBase):
+    """Worker that runs jobs on a cloud scheduler and moves files through cloud storage.
+
+    ``scheduler_kwargs`` are passed to the qtoolkit scheduler class selected by
+    ``scheduler_type``, and ``storage_kwargs`` are passed to the storage class
+    selected by ``storage_type``. For AWS Batch and S3, see the arguments of
+    :class:`~qtoolkit.api.aws_batch.AWSBatchIO` and
+    :class:`~jobflow_remote.remote.storage.s3.S3Storage`. For Google Cloud Batch and
+    Google Cloud Storage, see the arguments of
+    :class:`~qtoolkit.api.gcp_batch.GCPBatchIO` and
+    :class:`~jobflow_remote.remote.storage.gcs.GCSStorage`. When
+    ``scheduler_type`` is a serialized scheduler dict, ``scheduler_kwargs`` is
+    not used.
+
+    If ``execution_cmd`` is not set, the job runs ``jf -fe execution run-cloud {}``.
+    ``{}`` is replaced by the arguments of ``run-cloud``, which are the serialized
+    storage, the job folder in the storage, and ``container_work_dir``.
+    """
+
+    type: Literal["cloud"] = Field(
+        "cloud", description="The discriminator field to determine the worker type"
+    )
+    scheduler_type: str | dict = Field(
+        description="Cloud scheduler type, a key of qtoolkit.api.api_scheduler_mapping, "
+        "or a serialized BaseAPISchedulerIO dict.",
+    )
+    scheduler_kwargs: dict[str, Any] = Field(
+        default_factory=dict,
+        description="Keyword arguments for the cloud scheduler class "
+        "(e.g. job_queue, job_definition and region_name for AWS Batch, or "
+        "project_id, region and job_template for Google Cloud Batch).",
+    )
+    work_dir: Path = Field(
+        Path("/jf_work"),
+        description="Folder in the storage under which the job folders are created. "
+        "An absolute POSIX path, e.g. /jf_work.",
+    )
+    storage_type: str = Field(
+        description="Cloud storage type, a key of "
+        "jobflow_remote.remote.storage.cloud_storage_mapping.",
+    )
+    storage_kwargs: dict[str, Any] = Field(
+        description="Keyword arguments for the cloud storage class "
+        "(e.g. bucket, prefix and region_name for S3, or bucket and prefix for "
+        "Google Cloud Storage).",
+    )
+    container_work_dir: Path = Field(
+        description="Folder inside the container under which the job folders are created, "
+        "with the same paths as in the storage. The job folders are kept after the jobs. "
+        "Use a file system mounted in all containers (e.g. EFS) so that jobs can read "
+        "the folders of earlier jobs.",
+    )
+
+    @field_validator("scheduler_type")
+    @classmethod
+    def check_scheduler_type(cls, scheduler_type: str | dict) -> str | dict:
+        if BaseAPISchedulerIO is None:
+            raise ImportError(
+                "CloudWorker needs a qtoolkit version with qtoolkit.api. Upgrade qtoolkit."
+            )
+        return cls._validate_scheduler_type(
+            scheduler_type,
+            api_scheduler_mapping,
+            BaseAPISchedulerIO,
+            "cloud scheduler",
+        )
+
+    @field_validator("work_dir", "container_work_dir")
+    @classmethod
+    def check_work_dir(cls, v) -> Path:
+        if not v.is_absolute():
+            raise ValueError("must be an absolute path")
+        return v
+
+    @field_validator("storage_type")
+    @classmethod
+    def check_storage_type(cls, storage_type: str) -> str:
+        if storage_type not in cloud_storage_mapping:
+            raise ValueError(f"Unknown storage type {storage_type}")
+        return storage_type
+
+    @model_validator(mode="before")
+    @classmethod
+    def check_no_batch_mode(cls, data: Any) -> Any:
+        if isinstance(data, dict) and data.get("batch") is not None:
+            raise ValueError(
+                "jobflow-remote batch mode is not supported on CloudWorker."
+            )
+        return data
+
+    @model_validator(mode="after")
+    def check_kwargs(self) -> CloudWorker:
+        # Building the scheduler and storage objects checks their keyword
+        # arguments. It does not connect to the cloud.
+        try:
+            self.get_scheduler_io()
+            self.get_storage()
+        except TypeError as exc:
+            raise ValueError(
+                f"Invalid scheduler_kwargs or storage_kwargs: {exc}"
+            ) from exc
+        return self
+
+    def get_scheduler_io(self) -> BaseAPISchedulerIO:
+        """Return the qtoolkit BaseAPISchedulerIO of this worker."""
+        if isinstance(self.scheduler_type, str):
+            if self.scheduler_type not in api_scheduler_mapping:
+                raise ConfigError(f"Unknown cloud scheduler type {self.scheduler_type}")
+            sched_cls = api_scheduler_mapping[self.scheduler_type]
+            return sched_cls(**self.scheduler_kwargs)
+        return MontyDecoder().process_decoded(self.scheduler_type)
+
+    def get_storage(self) -> BaseCloudStorage:
+        """Return the cloud storage of this worker."""
+        storage_cls = cloud_storage_mapping[self.storage_type]
+        return storage_cls(**self.storage_kwargs)
+
+    def get_transfer_backend(self) -> BaseCloudStorage:
+        return self.get_storage()
+
+    def get_execution_cmd(self, run_dir: str | Path) -> str:
+        """Return the command that runs the Job of ``run_dir`` in the container."""
+        storage = json.dumps(self.get_storage().as_container_dict())
+        args = shlex.join([storage, str(run_dir), str(self.container_work_dir)])
+        return (self.execution_cmd or "jf -fe execution run-cloud {}").format(args)
+
+    def get_remote_store_dir(self, run_dir: str | Path) -> str:
+        # The job runs in a folder of the container, which differs from run_dir.
+        return "."
+
+    @property
+    def cli_info(self) -> dict:
+        return dict(
+            scheduler_type=self.scheduler_type,
+            storage_type=self.storage_type,
+            storage_uri=self.get_storage().get_uri(self.work_dir),
+        )
+
+
 WorkerConfig = Annotated[
-    LocalWorker | RemoteWorker | SeparatedTransferWorker, Field(discriminator="type")
+    LocalWorker | RemoteWorker | SeparatedTransferWorker | CloudWorker,
+    Field(discriminator="type"),
 ]
 
 
@@ -851,7 +1071,7 @@ class Project(BaseModel):
         """
         seen: dict[tuple[BaseHost, Path], str] = {}
         for worker_name, worker in self.workers.items():
-            if worker.batch is None:
+            if not worker.is_batch:
                 continue
             key = (worker.get_host(), Path(worker.batch.jobs_handle_dir))
             if key in seen:

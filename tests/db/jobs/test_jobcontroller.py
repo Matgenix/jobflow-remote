@@ -834,6 +834,35 @@ def test_delete_job(job_controller, two_flows_four_jobs, runner):
     assert len(flow_doc["ids"]) == 1
 
 
+def test_cloud_worker(cloud_worker, job_controller, runner, s3_storage):
+    import boto3
+
+    from jobflow_remote import submit_flow
+    from jobflow_remote.jobs.state import JobState
+    from jobflow_remote.testing import add
+
+    job = add(1, 2)
+    submit_flow(job, worker="test_cloud_worker")
+    assert runner.run_one_job(max_seconds=10)
+    job_info = job_controller.get_job_info(job_id=job.uuid)
+    assert job_info.state == JobState.COMPLETED
+
+    # the mock AWS Batch completes the job immediately
+    job_controller.set_job_state(JobState.SUBMITTED, job_id=job.uuid)
+    job_controller.stop_job(job_id=job.uuid)
+    assert job_controller.get_job_info(job_id=job.uuid).state == JobState.USER_STOPPED
+    batch = boto3.client("batch", region_name="us-east-1")
+    batch_job = batch.describe_jobs(jobs=[job_info.remote.process_id])["jobs"][0]
+    assert batch_job["statusReason"] == "Cancelled by qtoolkit"
+    # the default resources of the worker
+    assert batch_job["timeout"] == {"attemptDurationSeconds": 600}
+
+    assert s3_storage.exists(job_info.run_dir)
+    flow_id = job_controller.get_flows_info(job_ids=job.uuid)[0].flow_id
+    assert job_controller.delete_flows(flow_id, delete_files=True)
+    assert not s3_storage.exists(job_info.run_dir)
+
+
 def test_delete_job_with_replace(job_controller, runner):
     from jobflow import Flow
 
