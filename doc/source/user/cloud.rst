@@ -1411,7 +1411,7 @@ instance, and the jobs that share an instance slow each other down.
            .. code-block:: bash
 
                conda activate jfr
-               pip install "atomate2[pheasy]"
+               pip install "atomate2[pheasy,ase]"
 
        .. tab-item:: uv
            :sync: uv
@@ -1419,7 +1419,7 @@ instance, and the jobs that share an instance slow each other down.
            .. code-block:: bash
 
                source ~/.venvs/jfr/bin/activate
-               uv pip install "atomate2[pheasy]"
+               uv pip install "atomate2[pheasy,ase]"
 
 2. Where you submit the flows, create the submission script:
 
