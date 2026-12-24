@@ -371,3 +371,29 @@ def test_cloud_worker_gcp():
 
     with pytest.raises(ValidationError, match="project_id"):
         CloudWorker(**{**worker_dict, "scheduler_kwargs": {"region": "us-central1"}})
+
+
+def test_cloud_worker_kubernetes():
+    kubernetes = pytest.importorskip("qtoolkit.api.kubernetes")
+
+    from jobflow_remote.config.base import CloudWorker
+
+    worker_dict = {
+        "scheduler_type": "kubernetes",
+        "scheduler_kwargs": {
+            "namespace": "jfr",
+            "context": "my-cluster",
+            "job_template": {"spec": {"backoffLimit": 2}},
+        },
+        "storage_type": "s3",
+        "storage_kwargs": {"bucket": "b", "prefix": "p"},
+        "container_work_dir": "/mnt/jfr",
+    }
+    scheduler_io = CloudWorker(**worker_dict).get_scheduler_io()
+    assert isinstance(scheduler_io, kubernetes.KubernetesIO)
+    assert scheduler_io.namespace == "jfr"
+    assert scheduler_io.context == "my-cluster"
+    assert scheduler_io.job_template == {"spec": {"backoffLimit": 2}}
+
+    with pytest.raises(ValidationError, match="job_queue"):
+        CloudWorker(**{**worker_dict, "scheduler_kwargs": {"job_queue": "q"}})

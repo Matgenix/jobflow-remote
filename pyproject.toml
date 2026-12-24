@@ -68,6 +68,7 @@ gcp = [
     "google-cloud-storage >= 3.0.0",
     "qtoolkit[gcp]",
 ]
+kubernetes = ["qtoolkit[kubernetes]"]
 
 [project.scripts]
 jf = "jobflow_remote.cli.jf:app"

@@ -695,9 +695,10 @@ class CloudWorker(WorkerBase):
     :class:`~jobflow_remote.remote.storage.s3.S3Storage`. For Google Cloud Batch and
     Google Cloud Storage, see the arguments of
     :class:`~qtoolkit.api.gcp_batch.GCPBatchIO` and
-    :class:`~jobflow_remote.remote.storage.gcs.GCSStorage`. When
-    ``scheduler_type`` is a serialized scheduler dict, ``scheduler_kwargs`` is
-    not used.
+    :class:`~jobflow_remote.remote.storage.gcs.GCSStorage`. For Kubernetes, see the
+    arguments of :class:`~qtoolkit.api.kubernetes.KubernetesIO`. It is used with one
+    of these storages. When ``scheduler_type`` is a serialized scheduler dict,
+    ``scheduler_kwargs`` is not used.
 
     If ``execution_cmd`` is not set, the job runs ``jf -fe execution run-cloud {}``.
     ``{}`` is replaced by the arguments of ``run-cloud``, which are the serialized
@@ -714,8 +715,9 @@ class CloudWorker(WorkerBase):
     scheduler_kwargs: dict[str, Any] = Field(
         default_factory=dict,
         description="Keyword arguments for the cloud scheduler class "
-        "(e.g. job_queue, job_definition and region_name for AWS Batch, or "
-        "project_id, region and job_template for Google Cloud Batch).",
+        "(e.g. job_queue, job_definition and region_name for AWS Batch, "
+        "project_id, region and job_template for Google Cloud Batch, or "
+        "namespace, context and job_template for Kubernetes).",
     )
     work_dir: Path = Field(
         Path("/jf_work"),
