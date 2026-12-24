@@ -304,8 +304,8 @@ Step 5. Start the Runner as a service
 
 2. On the VM, make the VM stop itself when it has no work. A timer runs the
    script every 10 minutes, the first time 30 minutes after the start of the VM.
-   The script stops the VM when no job is ready, queued, or running, no Google
-   Cloud Batch job is active, no job changed in the last 30 minutes, and no shell
+   The script stops the VM when no job is ready, queued, or running, no job
+   is active on the workers, no job changed in the last 30 minutes, and no shell
    is open.
 
    .. code-block:: bash
@@ -324,13 +324,12 @@ Step 5. Start the Runner as a service
        jc = JobController.from_project_name("gcp_ht")
        active = jc.count_jobs(states=[s for s in JobState if s not in idle_states])
        # The jobs use the disk of this VM, so it must not stop while one of them runs.
-       scheduler = next(iter(jc.project.workers.values())).get_scheduler_io()
-       cloud = len(scheduler.get_jobs_list())
+       cloud = any(worker.get_scheduler_io().get_jobs_list() for worker in jc.project.workers.values())
        last = jc.get_jobs_info(sort=[("updated_on", -1)], limit=1)
        now = datetime.now(timezone.utc)
        recent = bool(last) and now - last[0].updated_on.replace(tzinfo=timezone.utc) < timedelta(minutes=30)
        shell = bool(subprocess.run(["who"], capture_output=True).stdout.strip())
-       print(f"active jobs: {active}, Google jobs: {cloud}, job changed in the last 30 min: {recent}, shell open: {shell}")
+       print(f"active jobs: {active}, cloud job active: {cloud}, job changed in the last 30 min: {recent}, shell open: {shell}")
        if not (active or cloud or recent or shell):
            subprocess.run(["sudo", "systemctl", "poweroff"], check=True)
        EOF

@@ -22,6 +22,7 @@ details are found in :ref:`reference`.
    advancedoptions
    cloud
    cloud_gcp
+   cloud_kubernetes
    backup
    cli
    gui
