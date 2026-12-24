@@ -1,5 +1,9 @@
 from __future__ import annotations
 
+from unittest.mock import MagicMock
+
+import pytest
+
 
 def _queue_dict(database: str = "db", collection: str = "jobs") -> dict:
     return {
@@ -172,3 +176,24 @@ def test_check_worker_cloud(cloud_worker_dict, s3_storage, monkeypatch):
         with monkeypatch.context() as m:
             m.setattr(type(s3_storage), method, raise_error)
             assert "FAKE ERROR" in check()[0]
+
+
+def test_check_worker_gcp(cloud_worker_dict, monkeypatch):
+    gcp_batch = pytest.importorskip("qtoolkit.api.gcp_batch")
+
+    from jobflow_remote.config.base import CloudWorker
+    from jobflow_remote.config.helper import check_worker
+
+    client = MagicMock()
+    monkeypatch.setattr(gcp_batch.GCPBatchIO, "_create_client", lambda _self: client)
+    worker = CloudWorker(
+        **{
+            **cloud_worker_dict,
+            "scheduler_type": "gcp_batch",
+            "scheduler_kwargs": {"project_id": "my-project", "region": "us-central1"},
+        }
+    )
+    client.list_jobs.return_value = []
+    assert check_worker(worker) == (None, None)
+    client.list_jobs.side_effect = RuntimeError("project not found")
+    assert "project not found" in check_worker(worker)[0]

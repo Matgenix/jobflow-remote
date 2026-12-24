@@ -194,9 +194,9 @@ def check_worker(
             resources = worker.get_resources()
             if resources and not isinstance(resources, dict):
                 scheduler_io.check_convert_qresources(resources)
-            queue = getattr(scheduler_io, "job_queue", None)
-            if queue:
-                scheduler_io.get_jobs_list(queue=queue)
+            # AWS Batch needs a job queue to list the jobs.
+            if getattr(scheduler_io, "job_queue", True):
+                scheduler_io.get_jobs_list()
             # Check that the Runner can write and delete files.
             canary_file = worker.work_dir / ".jf_heartbeat"
             storage.put(io.BytesIO(b"\n"), canary_file)
