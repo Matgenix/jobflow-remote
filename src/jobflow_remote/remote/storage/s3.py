@@ -1,16 +1,11 @@
 from __future__ import annotations
 
 import logging
-import os
 import traceback
 from pathlib import Path
 from typing import IO, Any
 
-from jobflow_remote.remote.storage.base import (
-    BaseCloudStorage,
-    StorageError,
-    normalize_path,
-)
+from jobflow_remote.remote.storage.base import BaseCloudStorage, StorageError
 
 try:
     from boto3.exceptions import Boto3Error
@@ -46,6 +41,8 @@ class S3Storage(BaseCloudStorage):
         Optional custom S3 endpoint URL (for S3-compatible stores or local testing).
     """
 
+    uri_scheme = "s3"
+
     def __init__(
         self,
         bucket: str,
@@ -54,14 +51,10 @@ class S3Storage(BaseCloudStorage):
         profile_name: str | None = None,
         endpoint_url: str | None = None,
     ) -> None:
-        if not bucket.strip():
-            raise ValueError("bucket must not be empty.")
-        self.bucket = bucket.strip()
-        self.prefix = normalize_path(prefix or "")
+        super().__init__(bucket=bucket, prefix=prefix)
         self.region_name = region_name
         self.profile_name = profile_name
         self.endpoint_url = endpoint_url
-        self._client: Any = None
 
     def _get_client(self) -> Any:
         """Return the boto3 S3 client, created on the first call."""
@@ -80,36 +73,9 @@ class S3Storage(BaseCloudStorage):
                 raise StorageError(f"Failed to create the S3 client: {exc}") from exc
         return self._client
 
-    def _to_key(self, path: str | Path) -> str:
-        """Return the S3 key of ``path``."""
-        return normalize_path(f"{self.prefix}/{path}")
-
-    def _to_file_key(self, path: str | Path) -> str:
-        """Return the S3 key of a file, whose ``path`` cannot be empty."""
-        if not normalize_path(path):
-            raise ValueError("The path of a file in the storage must not be empty.")
-        return self._to_key(path)
-
-    def get_uri(self, path: str | Path) -> str:
-        key = self._to_key(path)
-        if key:
-            return f"s3://{self.bucket}/{key}"
-        return f"s3://{self.bucket}"
-
     def as_container_dict(self) -> dict:
         # The profile exists only on the machine of the Runner.
         return {**self.as_dict(), "profile_name": None}
-
-    def connect(self) -> None:
-        self._get_client()
-
-    def close(self) -> bool:
-        self._client = None
-        return True
-
-    @property
-    def is_connected(self) -> bool:
-        return self._client is not None
 
     def put(self, src: str | Path | IO[bytes], dst: str | Path) -> None:
         key = self._to_file_key(dst)
@@ -263,34 +229,6 @@ class S3Storage(BaseCloudStorage):
             return False
         return True
 
-    def upload_dir(
-        self,
-        local_dir: str | Path,
-        remote_dir: str | Path,
-        skip_files: set[str] | None = None,
-    ) -> None:
-        base_local = Path(local_dir).resolve()
-        if not base_local.is_dir():
-            raise FileNotFoundError(f"Local directory does not exist: {base_local}")
-        base_key = self._to_key(remote_dir)
-        client = self._get_client()
-        try:
-            for root, _dirs, files in os.walk(base_local):
-                for fname in files:
-                    fpath = Path(root) / fname
-                    # Skip broken symlinks and special files (sockets/FIFOs).
-                    if not fpath.is_file():
-                        continue
-                    rel = fpath.relative_to(base_local).as_posix()
-                    if skip_files and rel in skip_files:
-                        continue
-                    key = f"{base_key}/{rel}" if base_key else rel
-                    client.upload_file(str(fpath), self.bucket, key)
-        except _BOTO_ERRORS as exc:
-            raise StorageError(
-                f"Failed to upload directory {base_local} to s3://{self.bucket}/{base_key}: {exc}"
-            ) from exc
-
     def download_dir(self, remote_dir: str | Path, local_dir: str | Path) -> None:
         base_local = Path(local_dir).resolve()
         base_key = self._to_key(remote_dir)
@@ -330,25 +268,3 @@ class S3Storage(BaseCloudStorage):
                 f"Error accessing S3 bucket '{self.bucket}':\n{traceback.format_exc()}"
             )
         return None
-
-    def __eq__(self, other: object) -> bool:
-        if not isinstance(other, S3Storage):
-            return False
-        return (
-            self.bucket == other.bucket
-            and self.prefix == other.prefix
-            and self.region_name == other.region_name
-            and self.profile_name == other.profile_name
-            and self.endpoint_url == other.endpoint_url
-        )
-
-    def __hash__(self) -> int:
-        return hash(
-            (
-                self.bucket,
-                self.prefix,
-                self.region_name,
-                self.profile_name,
-                self.endpoint_url,
-            )
-        )

@@ -344,3 +344,30 @@ def test_cloud_worker():
     ):
         with pytest.raises(ValidationError, match=match):
             CloudWorker(**{**worker_dict, **update})
+
+
+def test_cloud_worker_gcp():
+    gcp_batch = pytest.importorskip("qtoolkit.api.gcp_batch")
+
+    from jobflow_remote.config.base import CloudWorker
+    from jobflow_remote.remote.storage import GCSStorage
+
+    worker_dict = {
+        "scheduler_type": "gcp_batch",
+        "scheduler_kwargs": {
+            "project_id": "my-project",
+            "region": "us-central1",
+            "job_template": {"labels": {"a": "b"}},
+        },
+        "storage_type": "gcs",
+        "storage_kwargs": {"bucket": "b", "prefix": "p"},
+        "container_work_dir": "/mnt/jfr",
+    }
+    worker = CloudWorker(**worker_dict)
+    assert worker.cli_info["storage_uri"] == "gs://b/p/jf_work"
+    assert isinstance(worker.get_scheduler_io(), gcp_batch.GCPBatchIO)
+    assert worker.get_scheduler_io().job_template == {"labels": {"a": "b"}}
+    assert worker.get_transfer_backend() == GCSStorage(bucket="b", prefix="p")
+
+    with pytest.raises(ValidationError, match="project_id"):
+        CloudWorker(**{**worker_dict, "scheduler_kwargs": {"region": "us-central1"}})

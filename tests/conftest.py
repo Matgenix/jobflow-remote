@@ -333,6 +333,27 @@ def s3_storage(monkeypatch):
 
 
 @pytest.fixture()
+def gcs_storage(monkeypatch):
+    """A GCSStorage with a prefix, in a bucket of a local storage emulator."""
+    emulator = pytest.importorskip("gcp_storage_emulator.server")
+    pytest.importorskip("google.cloud.storage")
+    import socket
+
+    from jobflow_remote.remote.storage import GCSStorage
+
+    with socket.socket() as sock:
+        sock.bind(("localhost", 0))
+        port = sock.getsockname()[1]
+    monkeypatch.setenv("STORAGE_EMULATOR_HOST", f"http://localhost:{port}")
+    server = emulator.create_server(
+        "localhost", port, in_memory=True, default_bucket="jf-bucket"
+    )
+    server.start()
+    yield GCSStorage(bucket="jf-bucket", prefix="proj")
+    server.stop()
+
+
+@pytest.fixture()
 def cloud_worker_dict(s3_storage, tmp_path):
     """The configuration of a CloudWorker with AWS Batch in the mock AWS account."""
     pytest.importorskip("qtoolkit.api")
