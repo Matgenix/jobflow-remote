@@ -692,7 +692,10 @@ class CloudWorker(WorkerBase):
     ``scheduler_type``, and ``storage_kwargs`` are passed to the storage class
     selected by ``storage_type``. For AWS Batch and S3, see the arguments of
     :class:`~qtoolkit.api.aws_batch.AWSBatchIO` and
-    :class:`~jobflow_remote.remote.storage.s3.S3Storage`. When
+    :class:`~jobflow_remote.remote.storage.s3.S3Storage`. For Google Cloud Batch and
+    Google Cloud Storage, see the arguments of
+    :class:`~qtoolkit.api.gcp_batch.GCPBatchIO` and
+    :class:`~jobflow_remote.remote.storage.gcs.GCSStorage`. When
     ``scheduler_type`` is a serialized scheduler dict, ``scheduler_kwargs`` is
     not used.
 
@@ -711,7 +714,8 @@ class CloudWorker(WorkerBase):
     scheduler_kwargs: dict[str, Any] = Field(
         default_factory=dict,
         description="Keyword arguments for the cloud scheduler class "
-        "(e.g. job_queue, job_definition and region_name for AWS Batch).",
+        "(e.g. job_queue, job_definition and region_name for AWS Batch, or "
+        "project_id, region and job_template for Google Cloud Batch).",
     )
     work_dir: Path = Field(
         Path("/jf_work"),
@@ -724,7 +728,8 @@ class CloudWorker(WorkerBase):
     )
     storage_kwargs: dict[str, Any] = Field(
         description="Keyword arguments for the cloud storage class "
-        "(e.g. bucket, prefix and region_name for S3).",
+        "(e.g. bucket, prefix and region_name for S3, or bucket and prefix for "
+        "Google Cloud Storage).",
     )
     container_work_dir: Path = Field(
         description="Folder inside the container under which the job folders are created, "
