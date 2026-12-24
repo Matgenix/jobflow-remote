@@ -1,0 +1,80 @@
+# The machines, the namespace, and the shared disk of the jobs.
+apiVersion: eks.amazonaws.com/v1
+kind: NodeClass
+metadata:
+  name: jfr
+spec:
+  role: $NODE_ROLE
+  subnetSelectorTerms:
+    - id: $SUBNET1
+    - id: $SUBNET2
+  securityGroupSelectorTerms:
+    - id: $CLUSTER_GROUP
+    - id: $BATCH_GROUP
+---
+apiVersion: karpenter.sh/v1
+kind: NodePool
+metadata:
+  name: jfr
+spec:
+  template:
+    spec:
+      nodeClassRef:
+        group: eks.amazonaws.com
+        kind: NodeClass
+        name: jfr
+      # Only the jobs run on these machines, so an empty machine can be deleted.
+      taints:
+        - key: jfr
+          value: job
+          effect: NoSchedule
+      requirements:
+        - key: karpenter.sh/capacity-type
+          operator: In
+          values: [spot, on-demand]
+        - key: node.kubernetes.io/instance-type
+          operator: In
+          values: [c7a.large, c7a.xlarge, c7a.2xlarge, c7a.4xlarge, c7a.16xlarge]
+      # An update of a machine waits this long for a job with the annotation
+      # do-not-disrupt. Other jobs start again on another machine.
+      terminationGracePeriod: 48h
+      expireAfter: 336h
+  disruption:
+    # Delete a machine only when no job runs on it.
+    consolidationPolicy: WhenEmpty
+    consolidateAfter: 1m
+  # The largest number of vCPUs at the same time, as a limit of the cost.
+  limits:
+    cpu: 400
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: jfr
+---
+apiVersion: v1
+kind: PersistentVolume
+metadata:
+  name: jfr
+spec:
+  capacity:
+    storage: 100Gi
+  accessModes: [ReadWriteMany]
+  persistentVolumeReclaimPolicy: Retain
+  storageClassName: ""
+  csi:
+    driver: efs.csi.aws.com
+    volumeHandle: $EFS
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: jfr
+  namespace: jfr
+spec:
+  accessModes: [ReadWriteMany]
+  storageClassName: ""
+  volumeName: jfr
+  resources:
+    requests:
+      storage: 100Gi

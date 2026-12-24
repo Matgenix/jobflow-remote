@@ -20,6 +20,9 @@ details are found in :ref:`reference`.
    states
    runner
    advancedoptions
+   cloud
+   cloud_gcp
+   cloud_kubernetes
    backup
    cli
    gui
