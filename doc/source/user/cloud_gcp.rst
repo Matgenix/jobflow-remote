@@ -5,9 +5,8 @@ Running on Cloud (GCP)
 ======================
 
 A ``cloud`` worker can also run jobs on Google Cloud Batch. It works as on AWS
-(see :ref:`cloud`). Google Cloud Storage takes the place of Amazon S3, and
-Google Cloud Batch takes the place of AWS Batch. This page describes the setup
-on Google Cloud and the steps that differ from AWS.
+(see :ref:`cloud`). This page describes the setup on Google Cloud and the steps
+that differ from AWS.
 
 .. list-table::
    :header-rows: 1
@@ -45,8 +44,7 @@ The commands of this page run in two terminals:
 * **Cloud Shell** is a terminal in the Google Cloud Console in your web browser.
   Open https://console.cloud.google.com/, choose your project, and click
   **Activate Cloud Shell** at the top right. Your user needs the ``Owner`` role
-  of the project, or permission to create networks, VMs, buckets, and service
-  accounts. The prompt contains ``cloudshell``.
+  of the project. The prompt contains ``cloudshell``.
 * **On the VM** means a shell on the ``Runner`` VM (Step 3). The prompt contains
   ``jfr-runner``.
 
@@ -103,8 +101,9 @@ Step 3. Create the Runner VM
 ----------------------------
 
 The VM is an ``e2-small`` with a disk of 30 GB for the job folders. It costs
-about 0.017 USD per hour while it runs, plus about 5 USD per month for its two
-disks. Step 5 makes it stop itself when it has no work.
+about 0.022 USD per hour while it runs, including its public IP address, plus
+about 5 USD per month for its two disks. Step 5 makes it stop itself when it has
+no work.
 
 1. In Cloud Shell, create the script that runs at each start of the VM. It mounts
    the disk and installs MongoDB and the NFS server at the first start.
@@ -247,7 +246,7 @@ Step 4. Install jobflow-remote and create the project file
                        "job_template": job_template(image),
                    },
                    "storage_type": "gcs",
-                   "storage_kwargs": {"bucket": f"jfr-lab-{PROJECT}", "prefix": "runs", "project_id": PROJECT},
+                   "storage_kwargs": {"bucket": f"jfr-lab-{PROJECT}", "prefix": "runs"},
                    "container_work_dir": f"{SHARED}/runs",
                }
                for name, image in IMAGES.items()
@@ -305,8 +304,9 @@ Step 5. Start the Runner as a service
 
 2. On the VM, make the VM stop itself when it has no work. A timer runs the
    script every 10 minutes, the first time 30 minutes after the start of the VM.
-   The script stops the VM when no job is ready, queued, or running, no job
-   changed in the last 30 minutes, and no shell is open.
+   The script stops the VM when no job is ready, queued, or running, no Google
+   Cloud Batch job is active, no job changed in the last 30 minutes, and no shell
+   is open.
 
    .. code-block:: bash
 
@@ -323,12 +323,15 @@ Step 5. Start the Runner as a service
        }
        jc = JobController.from_project_name("gcp_ht")
        active = jc.count_jobs(states=[s for s in JobState if s not in idle_states])
+       # The jobs use the disk of this VM, so it must not stop while one of them runs.
+       scheduler = next(iter(jc.project.workers.values())).get_scheduler_io()
+       cloud = len(scheduler.get_jobs_list())
        last = jc.get_jobs_info(sort=[("updated_on", -1)], limit=1)
        now = datetime.now(timezone.utc)
        recent = bool(last) and now - last[0].updated_on.replace(tzinfo=timezone.utc) < timedelta(minutes=30)
        shell = bool(subprocess.run(["who"], capture_output=True).stdout.strip())
-       print(f"active jobs: {active}, job changed in the last 30 min: {recent}, shell open: {shell}")
-       if not (active or recent or shell):
+       print(f"active jobs: {active}, Google jobs: {cloud}, job changed in the last 30 min: {recent}, shell open: {shell}")
+       if not (active or cloud or recent or shell):
            subprocess.run(["sudo", "systemctl", "poweroff"], check=True)
        EOF
        sudo tee /etc/systemd/system/jfr-idle-stop.service > /dev/null <<EOF
@@ -402,14 +405,39 @@ Part 2: Running a campaign
 Step 1. Build a container image
 -------------------------------
 
-The image is built as in :ref:`cloud_build_image` of the AWS guide. On Google
-Cloud, it needs jobflow-remote with the ``gcp`` extra in place of the ``aws``
-extra. In Cloud Shell, in the folder with your ``Dockerfile``, build it with
-Cloud Build. Give every build a new tag.
+In Cloud Shell, make a new folder for the image. Cloud Build uploads all files of
+this folder.
 
 .. code-block:: bash
 
-    PROJECT=$(gcloud config get-value project) REGION=us-central1 IMAGE_TAG=my-image-v1
+    mkdir -p ~/jfr_image && cd ~/jfr_image
+
+Create the ``Dockerfile`` there, as in item 1 of :ref:`cloud_build_image` of the
+AWS guide. Then replace the two packages for AWS with those for Google Cloud:
+
+.. code-block:: bash
+
+    sed -i -e 's|jobflow-remote\[aws\] @ [^"]*|jobflow-remote[gcp] @ git+https://github.com/hrushikesh-s/jobflow-remote.git@gcp-batch|' -e 's|qtoolkit\[aws\] @ [^"]*|qtoolkit[gcp] @ git+https://github.com/hrushikesh-s/qtoolkit.git@gcp-batch|' Dockerfile
+
+The PyTorch of this ``Dockerfile`` runs on CPUs. For a GPU image, change it first:
+
+.. code-block:: bash
+
+    sed -i 's|whl/cpu|whl/cu124|' Dockerfile
+
+Build the image in the same folder. Give every build a new tag. Type the tag and a
+name for the worker of this image into the boxes.
+
+.. raw:: html
+
+    <div class="jfr-inputs">
+      <label>Image tag <input data-jfr="image_tag" value="my-image-v1" size="14"></label>
+      <label>Worker <input data-jfr="worker" value="gcp_mace" size="14"></label>
+    </div>
+
+.. code-block:: bash
+
+    PROJECT=$(gcloud config get-value project) REGION=us-central1 IMAGE_TAG="<image_tag>"
     IMAGE=$REGION-docker.pkg.dev/$PROJECT/jfr-lab/jobs:$IMAGE_TAG
     cat > cloudbuild.yaml <<EOF
     steps:
@@ -422,12 +450,12 @@ Cloud Build. Give every build a new tag.
     EOF
     gcloud builds submit . --config=cloudbuild.yaml --gcs-source-staging-dir=gs://jfr-lab-$PROJECT/build && echo $IMAGE
 
-Then, on the VM, add the image to ``IMAGES`` in ``make_project.py``, for example
-``"gcp_qe": "us-central1-docker.pkg.dev/<project>/jfr-lab/jobs:my-image-v1"``.
-Create the project file again and restart the ``Runner``:
+Then, on the VM, add a worker with the image to ``make_project.py``, create the
+project file again, and restart the ``Runner``:
 
 .. code-block:: bash
 
+    sed -i "s|^\(IMAGES = {.*\)}$|\1, \"<worker>\": \"us-central1-docker.pkg.dev/$(gcloud config get-value project)/jfr-lab/jobs:<image_tag>\"}|" make_project.py
     python make_project.py && jf -p gcp_ht project check --errors && sudo systemctl restart jfr-runner
 
 Step 2. Choose the resources of each job
@@ -459,15 +487,19 @@ Google Cloud Batch chooses a machine type that has the requested ``vcpus`` and
         },
     )
 
+* A job without ``time_limit`` stops after 2 hours, the ``maxRunDuration`` of the
+  ``job_template``.
 * ``STANDARD`` is an On-Demand VM, and ``SPOT`` is a cheaper VM that Google can
-  take back at any time. The job then starts again from the beginning, so use
-  ``STANDARD`` for long jobs.
+  take back at any time. The job then starts again from the beginning, at most 2
+  times, so use ``STANDARD`` for long jobs. ``max_retries`` changes this number.
+  Jobs that fail for another reason do not start again.
 * ``C4D`` machines need a ``hyperdisk-balanced`` boot disk.
 * A vCPU is one hyperthread on most machine types, so ``c4d-highcpu-64`` has 32
   physical cores.
-* ``gpus`` is not used. A GPU comes with its machine type, for example
-  ``a2-highgpu-1g``. Also set ``"installGpuDrivers": True`` next to ``policy``,
-  and add the libraries of the GPU driver in the ``pre_run`` of the job:
+* Do not set ``gpus``, since ``GCPBatchIO`` does not accept it. A GPU comes with
+  its machine type, for example ``a2-highgpu-1g`` with a ``pd-ssd`` boot disk.
+  Also set ``"installGpuDrivers": True`` next to ``policy``, and add the
+  libraries of the GPU driver in the ``pre_run`` of the job:
 
   .. code-block:: python
 
@@ -480,33 +512,48 @@ Google Cloud Batch chooses a machine type that has the requested ``vcpus`` and
   job or in the image.
 
 Use ``set_run_config`` to give jobs with a given name their own resources, as in
-:ref:`cloud_submit`. Submit the flows on the VM.
+:ref:`cloud_submit`, with your workers and ``project="gcp_ht"``. Submit the flows
+on the VM. First install the packages that create them, for example:
+
+.. code-block:: bash
+
+    uv pip install "atomate2[pheasy,ase]"
 
 Checking and managing jobs
 ==========================
 
 The ``jf`` commands are the same as on AWS (see :ref:`cloud_manage`). Run them on
-the VM with ``-p gcp_ht``.
+the VM with ``-p gcp_ht``. Type the DB id of a job from ``jf -p gcp_ht job list``
+into the box. The commands of this section update as you type.
+
+.. raw:: html
+
+    <div class="jfr-inputs">
+      <label>DB id <input data-jfr="db_id" size="8"></label>
+    </div>
 
 * **Files of a job.** The disk is mounted on the VM too, so the files of a running
-  job are in ``/mnt/disks/jfr/runs``. Print the folder of a job with:
+  job are in ``/mnt/disks/jfr/runs``. ``run_dir`` is the path of the job in this
+  folder:
 
   .. code-block:: bash
 
-      python -c 'from jobflow_remote import JobController; print("/mnt/disks/jfr/runs" + str(JobController.from_project_name("gcp_ht").get_job_info(db_id="<db_id>").run_dir))'
+      jf -p gcp_ht job info <db_id>
 
-* **Logs and the reason of a failure.** On the VM, print the Google Cloud Batch job
-  id of a job:
+* **Logs and the reason of a failure.** The same command prints ``process_id``,
+  the Google Cloud Batch job id. Type this id here:
 
-  .. code-block:: bash
+  .. raw:: html
 
-      python -c 'from jobflow_remote import JobController; print(JobController.from_project_name("gcp_ht").get_job_info(db_id="<db_id>").remote.process_id)'
+      <div class="jfr-inputs">
+        <label>Google Cloud Batch job id <input data-jfr="batch_job_id" size="38"></label>
+      </div>
 
   Then, in Cloud Shell, show the events and the log of the job:
 
   .. code-block:: bash
 
-      JOB=<batch_job_id>
+      JOB="<batch_job_id>"
       gcloud batch jobs describe $JOB --location=us-central1 --format="yaml(status)"
       gcloud logging read "labels.job_uid=$(gcloud batch jobs describe $JOB --location=us-central1 --format='value(uid)')" --order=asc --format="value(textPayload)" --limit=1000
 
@@ -522,11 +569,15 @@ the VM with ``-p gcp_ht``.
 
       sudo resize2fs /dev/disk/by-id/google-jfr-runs
 
+.. raw:: html
+   :file: ../_static/jfr_inputs.html
+
 Deleting the setup
 ==================
 
-In Cloud Shell, when no jobs run. This deletes the VM, its MongoDB database, and
-the disk with the job folders. The bucket and the images stay.
+Run this in Cloud Shell when no jobs run. It deletes the VM, its MongoDB database,
+and the disk with the job folders. The bucket, the images, and the service accounts
+stay.
 
 .. code-block:: bash
 
