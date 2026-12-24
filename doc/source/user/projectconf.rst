@@ -109,7 +109,7 @@ First it should be specified the ``type``. At the moment the possible worker typ
   connection to reach it.
 * ``cloud``: a worker running jobs through a cloud batch API (such as AWS Batch)
   backed by cloud object storage (such as Amazon S3) instead of SSH. See
-  :ref:`cloud` for setup instructions.
+  :ref:`cloud` (AWS) and :ref:`cloud_gcp` (Google Cloud) for setup instructions.
 
 Since the ``Runner`` needs to constantly interact with the workers, for ``remote``
 workers all the credentials to connect automatically should be provided. The best option

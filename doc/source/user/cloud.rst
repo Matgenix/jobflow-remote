@@ -6,7 +6,7 @@ Running on Cloud (AWS)
 
 A ``cloud`` worker runs jobflow-remote jobs on AWS Batch. Job files move
 through an Amazon S3 bucket. No SSH connection and no shared filesystem with
-the ``Runner`` are needed.
+the ``Runner`` are needed. For Google Cloud, see :ref:`cloud_gcp`.
 
 How a cloud worker runs a job
 =============================

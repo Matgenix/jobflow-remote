@@ -21,6 +21,7 @@ details are found in :ref:`reference`.
    runner
    advancedoptions
    cloud
+   cloud_gcp
    backup
    cli
    gui
