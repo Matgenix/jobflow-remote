@@ -466,7 +466,18 @@ Google Cloud Batch chooses a machine type that has the requested ``vcpus`` and
 * A vCPU is one hyperthread on most machine types, so ``c4d-highcpu-64`` has 32
   physical cores.
 * ``gpus`` is not used. A GPU comes with its machine type, for example
-  ``a2-highgpu-1g``. Also set ``"installGpuDrivers": True`` next to ``policy``.
+  ``a2-highgpu-1g``. Also set ``"installGpuDrivers": True`` next to ``policy``,
+  and add the libraries of the GPU driver in the ``pre_run`` of the job:
+
+  .. code-block:: python
+
+      ExecutionConfig(
+          pre_run="export LD_LIBRARY_PATH=/usr/local/nvidia/lib64:$LD_LIBRARY_PATH"
+      )
+
+* With Open MPI 4.1, jobs with 32 or more MPI ranks can hang or crash when they
+  start. Set ``OMPI_MCA_odls_base_num_threads=0`` in the ``environment`` of the
+  job or in the image.
 
 Use ``set_run_config`` to give jobs with a given name their own resources, as in
 :ref:`cloud_submit`. Submit the flows on the VM.
