@@ -6132,7 +6132,10 @@ class JobController:
         )
 
     def set_finished_batch_process(
-        self, batch_uid: str, end_time: datetime | None = None
+        self,
+        batch_uid: str,
+        end_time: datetime | None = None,
+        start_time: datetime | None = None,
     ) -> dict:
         """
         Sets state of batch process as finished.
@@ -6143,22 +6146,23 @@ class JobController:
             The batch unique id.
         end_time
             The time at which the batch process ended.
+        start_time
+            The time at which the batch process started. If None the value in the
+            document is not modified.
 
         Returns
         -------
         dict
             The updated document.
         """
-        return self.batches.update_one(
-            {"batch_uid": batch_uid},
-            {
-                "$set": {
-                    "batch_state": BatchState.FINISHED.value,
-                    "updated_on": datetime.now(timezone.utc),
-                    "end_time": end_time or datetime.now(timezone.utc),
-                }
-            },
-        )
+        set_values = {
+            "batch_state": BatchState.FINISHED.value,
+            "updated_on": datetime.now(timezone.utc),
+            "end_time": end_time or datetime.now(timezone.utc),
+        }
+        if start_time:
+            set_values["start_time"] = start_time
+        return self.batches.update_one({"batch_uid": batch_uid}, {"$set": set_values})
 
     def fix_batch_doc_jobs(self) -> int:
         return self.batches.update_many(

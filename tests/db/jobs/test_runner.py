@@ -327,3 +327,62 @@ def test_unsupported_resources(cloud_worker, job_controller, runner):
         assert job_info.remote.step_attempts == 0
         error = f"does not support {type(resources).__name__} resources"
         assert error in job_info.remote.error
+
+
+@pytest.mark.parametrize("seen_running", [True, False])
+def test_batch_process_times(job_controller, runner, seen_running) -> None:
+    """
+    Test the state and the times of a batch process from the queue to its end.
+
+    If seen_running is False the process starts and ends between two checks of
+    the runner, e.g. because the runner was stopped.
+    """
+    from datetime import datetime, timedelta, timezone
+    from pathlib import Path
+    from types import SimpleNamespace
+
+    from monty.serialization import dumpfn
+
+    from jobflow_remote.jobs.data import BATCH_INFO_FILENAME
+    from jobflow_remote.jobs.state import BatchState
+    from jobflow_remote.remote.data import get_job_path
+    from jobflow_remote.utils.data import suuid
+
+    worker_name = "test_local_batch_worker"
+    worker = runner.get_worker(worker_name)
+    batch_uid = suuid()
+    job_controller.add_batch_process("1234", batch_uid, worker_name)
+
+    def update(queued: bool):
+        jobs = [SimpleNamespace(job_id="1234")] if queued else []
+        queue_manager = SimpleNamespace(get_jobs_list=lambda **_: jobs)
+        in_queue = runner.batch_update_status(
+            runner.batch_workers[worker_name], queue_manager, worker_name, worker, []
+        )
+        return in_queue, job_controller.get_batches(batch_uid=batch_uid)[0]
+
+    # pending: listed by the scheduler, but its file is not there yet.
+    # It should still be returned, since it counts for max_jobs.
+    in_queue, batch = update(queued=True)
+    assert in_queue == ["1234"]
+    assert batch.batch_state == BatchState.SUBMITTED
+    assert batch.start_time is None
+
+    # MongoDB keeps the milliseconds
+    start = datetime(2026, 12, 1, 8, 0, 0, 123000, tzinfo=timezone.utc)
+    end = start + timedelta(hours=1)
+    batch_dir = Path(get_job_path(batch_uid, None, worker.batch.work_dir))
+    batch_dir.mkdir(parents=True)
+    dumpfn({"start_time": start}, batch_dir / BATCH_INFO_FILENAME)
+    if seen_running:
+        in_queue, batch = update(queued=True)
+        assert in_queue == ["1234"]
+        assert batch.batch_state == BatchState.RUNNING
+        assert batch.start_time.replace(tzinfo=timezone.utc) == start
+
+    dumpfn({"start_time": start, "end_time": end}, batch_dir / BATCH_INFO_FILENAME)
+    in_queue, batch = update(queued=False)
+    assert in_queue == []
+    assert batch.batch_state == BatchState.FINISHED
+    assert batch.start_time.replace(tzinfo=timezone.utc) == start
+    assert batch.end_time.replace(tzinfo=timezone.utc) == end
