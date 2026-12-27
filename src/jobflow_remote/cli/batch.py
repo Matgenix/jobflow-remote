@@ -176,7 +176,7 @@ def delete(
         ),
     ],
     process_id: Annotated[
-        str | None,
+        list[str] | None,
         typer.Option(
             "--process-id",
             "-pid",
@@ -184,7 +184,7 @@ def delete(
         ),
     ] = None,
     batch_uid: Annotated[
-        str | None,
+        list[str] | None,
         typer.Option(
             "--batch-uid",
             "-bid",
@@ -205,6 +205,7 @@ def delete(
                 batch_uid=batch_uid,
                 worker=worker_name,
                 batch_state=batch_state,
+                limit=0,
             )
     except ValidationError as exc:
         _check_exception_dev_version(exc)
@@ -232,8 +233,11 @@ def delete(
             raise typer.Exit(0)
 
     with loading_spinner():
+        # Delete by batch_uid, as different workers can have the same process_id.
+        # Filter on the state as well, since it may have changed in the meantime.
         n_deleted = jc.delete_batches(
-            process_id=[td.process_id for td in to_delete],
+            batch_uid=[td.batch_uid for td in to_delete],
+            batch_state=batch_state,
         )
 
     print_success_msg(f"Operation completed. {n_deleted} batch processes deleted")

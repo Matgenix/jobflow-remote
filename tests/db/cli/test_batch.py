@@ -252,3 +252,63 @@ def test_fix_batch_doc_dict(job_controller, run_check_cli):
         ["batch", "list"],
         required_out=["1234", "5678"],
     )
+
+
+def test_batch_delete_same_process_id(job_controller, run_check_cli) -> None:
+    """Test that a process of another worker with the same process id is kept."""
+    from jobflow_remote.utils.data import suuid
+
+    finished, running = suuid(), suuid()
+    job_controller.add_batch_process("1234", finished, "test_local_batch_worker")
+    job_controller.set_finished_batch_process(finished)
+    job_controller.add_batch_process("1234", running, "other_worker")
+    job_controller.set_running_batch_process(running)
+
+    run_check_cli(["batch", "delete", "-y"], required_out="1 batch processes deleted")
+    assert [b.batch_uid for b in job_controller.get_batches()] == [running]
+
+
+def test_batch_delete_no_limit(job_controller, run_check_cli) -> None:
+    """Test that more processes than the default limit of get_batches are deleted."""
+    from jobflow_remote.utils.data import suuid
+
+    for i in range(25):
+        batch_uid = suuid()
+        job_controller.add_batch_process(str(i), batch_uid, "test_local_batch_worker")
+        job_controller.set_finished_batch_process(batch_uid)
+
+    run_check_cli(
+        ["batch", "delete"],
+        required_out=[
+            "This operation will delete 25 batch processes",
+            "25 batch processes deleted",
+        ],
+        cli_input="y",
+    )
+    assert job_controller.count_batches() == 0
+
+
+def test_batch_delete_state_changed(job_controller, run_check_cli, monkeypatch) -> None:
+    """Test that a process whose state changed after the selection is kept."""
+    from jobflow_remote.jobs.jobcontroller import JobController
+    from jobflow_remote.jobs.state import BatchState
+    from jobflow_remote.utils.data import suuid
+
+    batch_uid = suuid()
+    job_controller.add_batch_process("1234", batch_uid, "test_local_batch_worker")
+
+    get_batches = JobController.get_batches
+
+    def get_batches_and_start(self, *args, **kwargs):
+        batches = get_batches(self, *args, **kwargs)
+        job_controller.set_running_batch_process(batch_uid)
+        return batches
+
+    with monkeypatch.context() as m:
+        m.setattr(JobController, "get_batches", get_batches_and_start)
+        run_check_cli(
+            ["batch", "delete", "-s", "SUBMITTED", "-y"],
+            required_out="0 batch processes deleted",
+        )
+    batches = job_controller.get_batches()
+    assert [b.batch_state for b in batches] == [BatchState.RUNNING]
