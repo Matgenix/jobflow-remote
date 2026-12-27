@@ -5907,6 +5907,7 @@ class JobController:
         db_ids: str | list[str] | None = None,
         limit: int = 20,
         sort: str | list | None = None,
+        skip: int = 0,
     ) -> list[BatchDoc]:
         """
         Get a list of documents for batch processes.
@@ -5930,6 +5931,8 @@ class JobController:
         sort
             A list of (key, direction) pairs specifying the sort order for this
             query. Follows pymongo conventions.
+        skip
+            The number of documents to omit (from the start of the result set).
 
         Returns
         -------
@@ -5954,7 +5957,7 @@ class JobController:
 
         return [
             BatchDoc.model_validate(bd_dict)
-            for bd_dict in self.batches.find(query, sort=sort).limit(limit)
+            for bd_dict in self.batches.find(query, sort=sort).skip(skip).limit(limit)
         ]
 
     def count_batches(

@@ -2747,6 +2747,28 @@ def test_batches(job_controller):
     assert job_controller.count_batches(db_ids=["1", "3"]) == 2
 
 
+def test_get_batches_skip(job_controller) -> None:
+    """Test reading the batch processes in pages with skip and limit."""
+    for i in range(5):
+        job_controller.add_batch_process(
+            process_id=str(i), batch_uid=f"uuid{i}", worker="test_local_batch_worker"
+        )
+
+    sort = [("process_id", 1)]
+    pages = [
+        [
+            b.process_id
+            for b in job_controller.get_batches(limit=2, skip=skip, sort=sort)
+        ]
+        for skip in (0, 2, 4, 6)
+    ]
+    assert pages == [["0", "1"], ["2", "3"], ["4"], []]
+
+    # skip also applies without a limit
+    batches = job_controller.get_batches(limit=0, skip=3, sort=sort)
+    assert [b.process_id for b in batches] == ["3", "4"]
+
+
 def test_stop_job_submitted(job_controller, runner) -> None:
     """Test stopping a job in SUBMITTED state cancels the queue process."""
     from jobflow import Flow
