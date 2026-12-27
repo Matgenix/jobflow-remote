@@ -152,13 +152,12 @@ def process_info(
 
     if len(batch_processes) > 1:
         exit_with_error_msg(
-            "More than one document matches the selection criteria. User 'jf batch list' to identify a"
-            "unique criteria for the batch process that you want to visualize"
+            "More than one document matches the selection criteria. Use 'jf batch list' to identify "
+            "a unique criteria for the batch process that you want to visualize"
         )
 
-    worker = workers[batch_processes[0].worker]
     out_console.print(
-        format_batch_info(batch_processes[0], worker=worker), overflow="crop"
+        format_batch_info(batch_processes[0], workers=workers), overflow="crop"
     )
 
 

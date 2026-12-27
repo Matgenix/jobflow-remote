@@ -312,3 +312,36 @@ def test_batch_delete_state_changed(job_controller, run_check_cli, monkeypatch) 
         )
     batches = job_controller.get_batches()
     assert [b.batch_state for b in batches] == [BatchState.RUNNING]
+
+
+@pytest.mark.parametrize(
+    "worker_name",
+    [
+        pytest.param("removed_worker", id="not in the project"),
+        pytest.param("test_local_worker", id="not a batch worker"),
+    ],
+)
+def test_batch_worker_not_configured(
+    job_controller, run_check_cli, worker_name
+) -> None:
+    """Test that a process is shown if its worker is not a batch worker anymore."""
+    from jobflow_remote.cli.formatting import get_batch_process_folder
+    from jobflow_remote.utils.data import suuid
+
+    batch_uid = suuid()
+    job_controller.add_batch_process("1234", batch_uid, worker_name)
+    # a process of a configured worker should be listed as well
+    job_controller.add_batch_process("5678", suuid(), "test_local_batch_worker")
+
+    run_check_cli(["batch", "list"], required_out=["1234", "5678"])
+    run_check_cli(
+        ["batch", "info", "1234"], required_out=[batch_uid, "SUBMITTED", worker_name]
+    )
+
+    # only the process of the configured worker has a folder
+    workers = job_controller.project.workers
+    batch, configured_batch = job_controller.get_batches(sort=[("process_id", 1)])
+    assert get_batch_process_folder(batch, workers) is None
+    folder = get_batch_process_folder(configured_batch, workers)
+    assert folder.startswith(str(workers["test_local_batch_worker"].batch.work_dir))
+    assert configured_batch.batch_uid in folder

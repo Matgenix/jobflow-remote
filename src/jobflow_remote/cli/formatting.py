@@ -765,13 +765,60 @@ def format_failed_conditions(failed_conditions: list[tuple[Version, dict]]):
     return Markdown(msg)
 
 
+def get_batch_process_folder(
+    batch_doc: BatchDoc, workers: dict[str, WorkerBase]
+) -> str | None:
+    """
+    Get the folder of a batch process on its worker.
+
+    Parameters
+    ----------
+    batch_doc
+        The batch process.
+    workers
+        The workers of the project, by name.
+
+    Returns
+    -------
+    str or None
+        The folder, or None if the worker is not in the project or is not a
+        batch worker anymore.
+    """
+    worker = workers.get(batch_doc.worker)
+    if worker is None or not worker.is_batch:
+        return None
+    return get_job_path(batch_doc.batch_uid, None, worker.batch.work_dir)
+
+
 def get_batch_processes_table(
-    batch_processes: list,
+    batch_processes: list[BatchDoc],
     workers: dict[str, WorkerBase],
     verbosity: int = 0,
     title: str = "Running batches info",
     status: bool = False,
-):
+) -> Table:
+    """
+    Create a table with the information about the batch processes.
+
+    Parameters
+    ----------
+    batch_processes
+        The batch processes to show.
+    workers
+        The workers of the project, by name.
+    verbosity
+        If larger than 0 the Jobs and the last update of each process are shown.
+    title
+        The title of the table.
+    status
+        If True the state of each process is shown.
+
+    Returns
+    -------
+    Table
+        The table with one row for each batch process. The folder is empty if the
+        worker is not in the project or is not a batch worker anymore.
+    """
     table = Table(title=title)
     table.add_column("Process ID")
     table.add_column("Batch UID")
@@ -784,12 +831,11 @@ def get_batch_processes_table(
         table.add_column(header_name_data_getter_map["last_updated"][0])
 
     for batch_data in batch_processes:
-        worker = workers[batch_data.worker]
         row = [
             batch_data.process_id,
             batch_data.batch_uid,
             batch_data.worker,
-            get_job_path(batch_data.batch_uid, None, worker.batch.work_dir),
+            get_batch_process_folder(batch_data, workers) or "",
         ]
         if status:
             row.append(batch_data.batch_state.value)
@@ -877,7 +923,25 @@ BATCH_INFO_ORDER = [
 ]
 
 
-def format_batch_info(batch_doc: BatchDoc, worker):
+def format_batch_info(
+    batch_doc: BatchDoc, workers: dict[str, WorkerBase]
+) -> ConsoleRenderable:
+    """
+    Format the information about a batch process.
+
+    Parameters
+    ----------
+    batch_doc
+        The batch process.
+    workers
+        The workers of the project, by name.
+
+    Returns
+    -------
+    ConsoleRenderable
+        The formatted information. The folder is None if the worker is not in the
+        project or is not a batch worker anymore.
+    """
     d = batch_doc.dict()
 
     # convert dates at the first level and for the remote error
@@ -887,7 +951,7 @@ def format_batch_info(batch_doc: BatchDoc, worker):
 
     d = jsanitize(d, allow_bson=True, enum_values=True, strict=True)
 
-    d["process_folder"] = get_job_path(batch_doc.batch_uid, None, worker.batch.work_dir)
+    d["process_folder"] = get_batch_process_folder(batch_doc, workers)
 
     # reorder the keys
     sorted_d = {}
