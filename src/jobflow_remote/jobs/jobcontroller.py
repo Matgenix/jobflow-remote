@@ -1578,6 +1578,7 @@ class JobController:
             "remote.retry_time_limit": None,
             "previous_state": None,
             "remote.queue_state": None,
+            "remote.queue_state_reason": None,
             "remote.error": None,
             "error": None,
         }
