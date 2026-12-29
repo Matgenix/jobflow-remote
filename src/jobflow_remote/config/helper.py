@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import importlib.metadata
+import io
 import json
 import logging
 import traceback
@@ -194,8 +195,12 @@ def check_worker(
             if resources and not isinstance(resources, dict):
                 scheduler_io.check_convert_qresources(resources)
             queue = getattr(scheduler_io, "job_queue", None)
-            if queue or worker.scheduler_username:
-                scheduler_io.get_jobs_list(queue=queue, user=worker.scheduler_username)
+            if queue:
+                scheduler_io.get_jobs_list(queue=queue)
+            # Check that the Runner can write and delete files.
+            canary_file = worker.work_dir / ".jf_heartbeat"
+            storage.put(io.BytesIO(b"\n"), canary_file)
+            storage.remove(canary_file)
         except Exception:
             exc = traceback.format_exc()
             return f"Error while testing cloud worker:\n {exc}", None

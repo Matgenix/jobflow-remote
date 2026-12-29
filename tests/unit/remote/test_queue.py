@@ -7,7 +7,7 @@ def test_queue_manager_set_job_options():
     from qtoolkit.core.exceptions import UnsupportedResourcesError
     from qtoolkit.io.slurm import SlurmIO
 
-    from jobflow_remote.remote.api_queue import build_queue_manager
+    from jobflow_remote.remote import build_queue_manager
     from jobflow_remote.remote.queue import QueueManager
 
     queue_manager = build_queue_manager(SlurmIO(), host=None)

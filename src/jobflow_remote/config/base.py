@@ -206,12 +206,6 @@ class WorkerBase(BaseModel):
         description="The maximum number of jobs that can be submitted to the queue.",
         ge=0,
     )
-    scheduler_username: str | None = Field(
-        None,
-        description="If defined, the list of jobs running on the worker will be fetched based on the"
-        "username instead that from the list of job ids. May be necessary for some "
-        "scheduler_type (e.g. SGE)",
-    )
     delay_download: int | None = Field(
         default=None,
         description="Amount of seconds to wait to start the download after the Runner marked a Job "
@@ -322,6 +316,12 @@ class HostWorker(WorkerBase):
     work_dir: Path = Field(
         description="Absolute path of the directory of the worker where subfolders for "
         "executing the calculation will be created"
+    )
+    scheduler_username: str | None = Field(
+        None,
+        description="If defined, the list of jobs running on the worker will be fetched based on the"
+        "username instead that from the list of job ids. May be necessary for some "
+        "scheduler_type (e.g. SGE)",
     )
     timeout_execute: int = Field(
         60,

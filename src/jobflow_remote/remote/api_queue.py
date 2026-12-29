@@ -3,9 +3,8 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from qtoolkit.core.exceptions import UnsupportedResourcesError
-from qtoolkit.io import BaseSchedulerIO
 
-from jobflow_remote.remote.queue import BaseQueueManager, QueueManager
+from jobflow_remote.remote.queue import BaseQueueManager
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -17,8 +16,6 @@ if TYPE_CHECKING:
         QJob,
         SubmissionResult,
     )
-
-    from jobflow_remote.remote.transfer import BaseTransfer
 
 
 class APIQueueManager(BaseQueueManager):
@@ -113,12 +110,3 @@ class APIQueueManager(BaseQueueManager):
     ) -> list[QJob]:
         """Return the jobs from the scheduler."""
         return self.scheduler_io.get_jobs_list(jobs=jobs, user=user)
-
-
-def build_queue_manager(
-    scheduler_io: BaseSchedulerIO | BaseAPISchedulerIO, host: BaseTransfer
-) -> QueueManager | APIQueueManager:
-    """Return the queue manager for ``scheduler_io``. ``host`` is not used if it has an API."""
-    if isinstance(scheduler_io, BaseSchedulerIO):
-        return QueueManager(scheduler_io, host)
-    return APIQueueManager(scheduler_io)

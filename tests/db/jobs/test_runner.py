@@ -250,7 +250,13 @@ def test_cloud_worker(
     cloud_worker, job_controller, runner, s3_storage, monkeypatch, caplog
 ):
     from jobflow import Flow
-    from qtoolkit.core.data_objects import QCloudResources, QJob, QState
+    from qtoolkit.core.data_objects import (
+        QCloudResources,
+        QJob,
+        QState,
+        SubmissionResult,
+        SubmissionStatus,
+    )
 
     from jobflow_remote import submit_flow
     from jobflow_remote.jobs.state import JobState
@@ -273,6 +279,8 @@ def test_cloud_worker(
     assert "shared.txt" in s3_storage.listdir(job_info.run_dir)
     # the Runner does not look for the queue files
     assert "queue.out" not in caplog.text
+    with pytest.raises(TypeError, match="does not have a host"):
+        runner.get_host("test_cloud_worker")
 
     # the scheduler can put a running job in the queue again
     job_controller.set_job_state(JobState.RUNNING, job_id=j1.uuid)
@@ -280,6 +288,22 @@ def test_cloud_worker(
     monkeypatch.setattr(APIQueueManager, "get_jobs_list", lambda *a, **k: [qjob])
     runner.check_run_status()
     assert job_controller.get_job_info(job_id=j1.uuid).state == JobState.SUBMITTED
+
+    # in a rerun that keeps the files only the output file is deleted
+    job_controller.rerun_job(job_id=j2.uuid, force=True, delete_files=False)
+    runner.checkout()
+    runner.advance_state([JobState.CHECKED_OUT.value])
+    files = s3_storage.listdir(job_controller.get_job_info(job_id=j2.uuid).run_dir)
+    assert "jfremote_out.json" not in files
+    assert "remote_job_data.json" in files
+
+    # the job may have been submitted, so the submission is not repeated
+    result = SubmissionResult(status=SubmissionStatus.JOB_ID_UNKNOWN)
+    monkeypatch.setattr(APIQueueManager, "submit", lambda *a, **k: result)
+    runner.advance_state([JobState.UPLOADED.value])
+    job_info = job_controller.get_job_info(job_id=j2.uuid)
+    assert job_info.state == JobState.REMOTE_ERROR
+    assert f"Job name: read_file, run_dir: {job_info.run_dir}" in job_info.remote.error
 
 
 def test_unsupported_resources(cloud_worker, job_controller, runner):

@@ -341,6 +341,7 @@ def test_cloud_worker():
         ({"work_dir": "jf_work"}, "must be an absolute path"),
         ({"container_work_dir": "jfr"}, "must be an absolute path"),
         ({"batch": {"jobs_handle_dir": "/h", "work_dir": "/w"}}, "batch mode is not"),
+        ({"scheduler_username": "user"}, "Extra inputs are not permitted"),
     ):
         with pytest.raises(ValidationError, match=match):
             CloudWorker(**{**worker_dict, **update})

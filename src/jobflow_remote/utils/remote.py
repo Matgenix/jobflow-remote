@@ -4,6 +4,7 @@ import logging
 from typing import TYPE_CHECKING, ClassVar
 
 from jobflow_remote import ConfigManager
+from jobflow_remote.remote.host import BaseHost
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -73,10 +74,33 @@ class SharedHosts:
                 "at the same time."
             )
 
-    def get_host(self, worker: str) -> BaseTransfer:
+    def get_transfer_backend(self, worker: str) -> BaseTransfer:
         """
-        Return the shared host, if already defined, otherwise retrieve
-        the host from the project and connect it.
+        Return the shared host or cloud storage, if already defined, otherwise
+        retrieve it from the project and connect it.
+
+        Parameters
+        ----------
+        worker
+            The name of a worker defined in the project
+        Returns
+        -------
+        BaseTransfer
+            The shared host or cloud storage.
+        """
+        if worker not in self._project.workers:
+            raise ValueError(f"Worker {worker} not defined in {self._project.name}")
+        if worker in self._hosts:
+            return self._hosts[worker]
+
+        backend = self._project.workers[worker].get_transfer_backend()
+        backend.connect()
+        self._hosts[worker] = backend
+        return backend
+
+    def get_host(self, worker: str) -> BaseHost:
+        """
+        Return the shared host. Raises an error if the worker does not have a host.
 
         Parameters
         ----------
@@ -87,14 +111,9 @@ class SharedHosts:
         BaseHost
             The shared host.
         """
-        if worker not in self._project.workers:
-            raise ValueError(f"Worker {worker} not defined in {self._project.name}")
-        if worker in self._hosts:
-            return self._hosts[worker]
-
-        host = self._project.workers[worker].get_transfer_backend()
-        host.connect()
-        self._hosts[worker] = host
+        host = self.get_transfer_backend(worker)
+        if not isinstance(host, BaseHost):
+            raise TypeError(f"The worker {worker} does not have a host")
         return host
 
     def close_hosts(self) -> None:

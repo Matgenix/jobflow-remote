@@ -32,3 +32,12 @@ def test_share_hosts(mocker):
         SharedHosts(project=fake_project),
     ):
         pass
+
+
+def test_cloud_worker(cloud_worker, s3_storage):
+    from jobflow_remote.utils.remote import SharedHosts
+
+    with SharedHosts() as shared_hosts:
+        assert shared_hosts.get_transfer_backend("test_cloud_worker") == s3_storage
+        with pytest.raises(TypeError, match="does not have a host"):
+            shared_hosts.get_host("test_cloud_worker")

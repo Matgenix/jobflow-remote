@@ -58,7 +58,10 @@ class BaseCloudStorage(BaseTransfer):
 
     @abc.abstractmethod
     def get_uri(self, path: str | Path) -> str:
-        """Return the storage URI (e.g. ``s3://bucket/key``) for ``path``."""
+        """Return the storage URI (e.g. ``s3://bucket/key``) for ``path``.
+
+        It is printed in the CLI, so it must not contain credentials.
+        """
 
     def as_container_dict(self) -> dict:
         """Return the serialized storage passed to ``jf execution run-cloud``.

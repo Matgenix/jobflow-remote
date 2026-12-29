@@ -140,7 +140,7 @@ def test_check_environment_pre_run_with_comment(tmp_path):
     assert _check_environment(worker=worker, host=LocalHost()) is None
 
 
-def test_check_worker_cloud(cloud_worker_dict):
+def test_check_worker_cloud(cloud_worker_dict, s3_storage, monkeypatch):
     from qtoolkit.core.data_objects import QCloudResources, QResources
 
     from jobflow_remote.config.base import CloudWorker
@@ -158,6 +158,17 @@ def test_check_worker_cloud(cloud_worker_dict):
         ({"storage_kwargs": {"bucket": "missing"}}, "S3 bucket 'missing'"),
         ({"resources": QResources(processes=1).as_dict()}, "QResources"),
         ({"resources": QCloudResources(time_limit=10).as_dict()}, "60"),
-        ({"scheduler_username": "user"}, "user"),
     ):
         assert error in check(**kwargs)[0]
+
+    # the test file is deleted
+    assert s3_storage.listdir("/") == []
+
+    def raise_error(*args, **kwargs):
+        raise RuntimeError("FAKE ERROR")
+
+    # no permission to write or delete files
+    for method in ("put", "remove"):
+        with monkeypatch.context() as m:
+            m.setattr(type(s3_storage), method, raise_error)
+            assert "FAKE ERROR" in check()[0]
