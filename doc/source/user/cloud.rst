@@ -35,10 +35,11 @@ The container never connects to your MongoDB database.
       system.
     * If AWS stops a container before the job ends, for example when it runs
       out of memory or reaches its time limit, the files stay on EFS but are
-      not copied to S3. If AWS Batch runs the job again after a Spot reclaim,
-      the new attempt starts in the same folder and finds the old files there.
-      ``jf job rerun`` deletes the old files. To keep them, use
-      ``jf job rerun --no-delete``. Step 2 of :ref:`cloud_cleanup` copies all
+      not copied to S3. If AWS Batch runs the job again, for example after a
+      Spot reclaim, the old files are deleted and the new attempt starts from
+      the input. ``jf job rerun`` also deletes the old files. To keep them, use
+      ``jf job rerun --no-delete``. They are still deleted if AWS Batch makes a
+      new attempt of the rerun. Step 2 of :ref:`cloud_cleanup` copies all
       folders on EFS to S3.
     * Each jobflow job runs as one AWS Batch job. A GPU job gets a whole GPU.
       Several jobs cannot share one GPU.
