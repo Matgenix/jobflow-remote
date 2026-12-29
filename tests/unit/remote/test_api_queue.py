@@ -10,7 +10,8 @@ def test_api_queue_manager(cloud_worker_dict):
     )
 
     from jobflow_remote.config.base import CloudWorker
-    from jobflow_remote.remote.api_queue import APIQueueManager, build_queue_manager
+    from jobflow_remote.remote import build_queue_manager
+    from jobflow_remote.remote.api_queue import APIQueueManager
 
     scheduler_io = CloudWorker(**cloud_worker_dict).get_scheduler_io()
     queue_manager = build_queue_manager(scheduler_io, host=None)

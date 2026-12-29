@@ -25,6 +25,7 @@ def _upload_job(storage, job, run_dir=RUN_DIR, prerun_cleanup=False):
     doc["remote"]["prerun_cleanup"] = prerun_cleanup
     store = get_remote_store(JobStore(MemoryStore()), work_dir=".", config_dict=None)
     in_file = get_remote_in_file(doc["job"], store, doc)
+    storage.remove(f"{run_dir}/jfremote_out.json")
     storage.put(in_file, f"{run_dir}/jfremote_in.json")
 
 
@@ -44,7 +45,11 @@ def test_run_cloud_job(s3_storage, tmp_path, monkeypatch):
     out_before_upload = []
 
     def check_upload_dir(self, *args, skip_files):
-        assert skip_files == {"jfremote_in.json", "jfremote_out.json"}
+        assert skip_files == {
+            "jfremote_in.json",
+            "jfremote_in.json.gz",
+            "jfremote_out.json",
+        }
         out_before_upload.append(_get_json(self, "jfremote_out.json", tmp_path))
         upload_dir(self, *args, skip_files=skip_files)
 
@@ -107,7 +112,7 @@ def test_run_cloud_job_rerun(s3_storage, tmp_path, monkeypatch, prerun_cleanup):
     run.run_cloud_job(s3_storage, RUN_DIR, container)
     old_file.write_text("old")
 
-    # The Runner deletes the files in the storage only if prerun_cleanup is True
+    # The Runner deletes all the files in the storage only if prerun_cleanup is True
     if prerun_cleanup:
         s3_storage.rmtree(RUN_DIR)
     _upload_job(s3_storage, add(1, 2), prerun_cleanup=prerun_cleanup)
@@ -116,13 +121,17 @@ def test_run_cloud_job_rerun(s3_storage, tmp_path, monkeypatch, prerun_cleanup):
     assert s3_storage.exists(f"{RUN_DIR}/old.txt") is not prerun_cleanup
 
     # Without a shared file system the old files are downloaded from the storage
+    s3_storage.remove(f"{RUN_DIR}/jfremote_out.json")
     run.run_cloud_job(s3_storage, RUN_DIR, tmp_path / "container_2")
     assert (tmp_path / "container_2/jf_work/job/old.txt").exists() is not prerun_cleanup
 
-    # The scheduler starts the job again. The files are never deleted.
-    old_file.write_text("new")
-    run.run_cloud_job(s3_storage, RUN_DIR, container)
-    assert old_file.read_text() == "new"
+    # The scheduler starts the job again. The new attempt starts only from the input.
+    old_file.write_text("old")
+    s3_storage.put(old_file, f"{RUN_DIR}/old.txt")
+    for name in ("container", "container_3"):
+        run.run_cloud_job(s3_storage, RUN_DIR, tmp_path / name)
+        assert not (tmp_path / name / "jf_work/job/old.txt").exists()
+        assert _get_json(s3_storage, "jfremote_out.json", tmp_path)["error"] is None
 
 
 def test_run_cloud_job_reads_folder_of_earlier_job(s3_storage, tmp_path):

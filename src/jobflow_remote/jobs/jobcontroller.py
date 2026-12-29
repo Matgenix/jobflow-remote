@@ -28,7 +28,7 @@ from qtoolkit.core.data_objects import CancelStatus
 from qtoolkit.core.exceptions import UnsupportedResourcesError
 
 import jobflow_remote
-from jobflow_remote.config.base import ConfigError, ExecutionConfig, Project
+from jobflow_remote.config.base import ConfigError, ExecutionConfig, HostWorker, Project
 from jobflow_remote.config.manager import ConfigManager
 from jobflow_remote.jobs.batch import RemoteBatchManager
 from jobflow_remote.jobs.data import (
@@ -58,7 +58,7 @@ from jobflow_remote.jobs.state import (
     FlowState,
     JobState,
 )
-from jobflow_remote.remote.api_queue import build_queue_manager
+from jobflow_remote.remote import build_queue_manager
 from jobflow_remote.remote.data import (
     get_local_data_path,
     get_remote_store,
@@ -3023,9 +3023,9 @@ class JobController:
                     run_dir = job_info["run_dir"]
                     worker = job_info["worker"]
                 if run_dir:
-                    host = shared_hosts.get_host(worker)
+                    backend = shared_hosts.get_transfer_backend(worker)
                     if safe_remove_job_files(
-                        host=host, run_dir=run_dir, raise_on_error=False
+                        host=backend, run_dir=run_dir, raise_on_error=False
                     ):
                         deleted.append(job_info)
         return deleted
@@ -4963,9 +4963,13 @@ class JobController:
         if not queue_process_id:
             raise ValueError("The process id is not defined in the job document")
         with SharedHosts(self.project) as shared_hosts:
-            worker = self.project.workers[job_doc["worker"]]
-            host = shared_hosts.get_host(job_doc["worker"])
-
+            worker_name = job_doc["worker"]
+            worker = self.project.workers[worker_name]
+            host = (
+                shared_hosts.get_host(worker_name)
+                if isinstance(worker, HostWorker)
+                else None
+            )
             queue_manager = build_queue_manager(worker.get_scheduler_io(), host)
             cancel_result = queue_manager.cancel(queue_process_id)
             if cancel_result.status != CancelStatus.SUCCESSFUL:

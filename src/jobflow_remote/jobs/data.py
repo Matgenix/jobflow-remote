@@ -28,9 +28,6 @@ IN_FILENAME = "jfremote_in.json"
 OUT_FILENAME = "jfremote_out.json"
 BATCH_INFO_FILENAME = "batch_info.json"
 
-# The classes (and their subclasses) accepted as resources of a JobDoc.
-_RESOURCES_CLASSES = (BaseQResources,)
-
 
 def get_initial_job_doc_dict(
     job: Job,
@@ -366,7 +363,7 @@ class JobDoc(BaseModel):
         )
         d["job"] = jsanitize(job, strict=True, allow_bson=True)
         # required since the resources are not serialized otherwise
-        if isinstance(self.resources, _RESOURCES_CLASSES):
+        if isinstance(self.resources, BaseQResources):
             d["resources"] = self.resources.as_dict()
         return d
 
@@ -418,7 +415,7 @@ class JobDoc(BaseModel):
                     f"Error while deserializing the resources as "
                     f"{value['@class']}: {exc}"
                 ) from exc
-            if isinstance(decoded, _RESOURCES_CLASSES):
+            if isinstance(decoded, BaseQResources):
                 return decoded
         return value
 

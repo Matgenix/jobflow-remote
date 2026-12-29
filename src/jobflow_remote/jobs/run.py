@@ -145,16 +145,21 @@ def run_cloud_job(
     in_file = run_dir / IN_FILENAME
     out_file = run_dir / OUT_FILENAME
 
+    # The output file is uploaded when the job starts, and the Runner removes it when it
+    # uploads a new input. If it is there, this input was already started once, e.g. the
+    # cloud scheduler is making a new attempt.
+    already_started = storage.exists(f"{job_dir}/{OUT_FILENAME}")
+    if already_started and run_dir.is_dir():
+        shutil.rmtree(run_dir)
     if run_dir.is_dir():
-        # The job was rerun, or the scheduler started it again. In the second case the
-        # output file with the start time is already in the storage.
         storage.get(f"{job_dir}/{IN_FILENAME}", in_file)
         job_doc = loadfn(in_file, cls=None)["job_doc"]
-        if job_doc["remote"].get("prerun_cleanup") and not storage.exists(
-            f"{job_dir}/{OUT_FILENAME}"
-        ):
+        if job_doc["remote"].get("prerun_cleanup"):
             shutil.rmtree(run_dir)
-    if not run_dir.is_dir():
+    if already_started:
+        # Start from the input only: the storage may have partial files of the last attempt.
+        storage.get(f"{job_dir}/{IN_FILENAME}", in_file)
+    elif not run_dir.is_dir():
         storage.download_dir(job_dir, run_dir)
 
     # Upload an output file with only the start time before the job runs.
@@ -170,7 +175,8 @@ def run_cloud_job(
         # Upload the output file last, so that the job can be completed only if all
         # the other files are in the storage.
         try:
-            storage.upload_dir(run_dir, job_dir, skip_files={IN_FILENAME, OUT_FILENAME})
+            skip_files = {IN_FILENAME, f"{IN_FILENAME}.gz", OUT_FILENAME}
+            storage.upload_dir(run_dir, job_dir, skip_files=skip_files)
         except Exception:
             output = loadfn(out_file, cls=None)
             error = f"Not all the files were uploaded.\n{traceback.format_exc()}"
