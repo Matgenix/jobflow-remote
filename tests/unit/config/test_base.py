@@ -113,6 +113,21 @@ def test_separated_transfer_worker_cli_info():
     assert info["transfer_host"] == "dtn.cluster.edu"
 
 
+def test_batch_worker_max_jobs() -> None:
+    """Test that max_jobs is mandatory for a batch worker and only for it."""
+    from jobflow_remote.config.base import LocalWorker
+
+    worker = {"scheduler_type": "shell", "work_dir": "/some/test/path"}
+    batch = {"jobs_handle_dir": "/some/test/h", "work_dir": "/some/test/b"}
+
+    assert LocalWorker(**worker).max_jobs is None
+    assert LocalWorker(**worker, batch=batch, max_jobs=0).max_jobs == 0
+    with pytest.raises(
+        ValidationError, match="`max_jobs` must be set for a batch worker"
+    ):
+        LocalWorker(**worker, batch=batch)
+
+
 def test_project_unique_jobs_handle_dir():
     """Test that the Project rejects duplicate ``batch.jobs_handle_dir``
     only when the workers share a host."""
@@ -123,6 +138,7 @@ def test_project_unique_jobs_handle_dir():
             "type": "local",
             "scheduler_type": "shell",
             "work_dir": work_dir,
+            "max_jobs": 1,
             "batch": {
                 "jobs_handle_dir": handle_dir,
                 "work_dir": work_dir + "_batch",
@@ -135,6 +151,7 @@ def test_project_unique_jobs_handle_dir():
             "host": host,
             "scheduler_type": "slurm",
             "work_dir": work_dir,
+            "max_jobs": 1,
             "batch": {
                 "jobs_handle_dir": handle_dir,
                 "work_dir": work_dir + "_batch",

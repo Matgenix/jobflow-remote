@@ -110,7 +110,7 @@ of the Job by the runner proceeds in the standard way.
 In order to define a *batch* worker the ``batch`` section for that worker should be filled
 in the configuration file. In particular the ``jobs_handle_dir`` and ``work_dir`` should be
 defined. These should represent paths in the file system of the workers that will be used
-to manage the remote jobs. In addition the ``max_jobs`` option of the worker should be set.
+to manage the remote jobs. In addition the ``max_jobs`` option of the worker must be set.
 This will define the maximum number of batch jobs simultaneously submitted to the queue.
 An minimal configuration for a *batch* worker would thus be:
 

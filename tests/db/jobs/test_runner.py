@@ -386,3 +386,88 @@ def test_batch_process_times(job_controller, runner, seen_running) -> None:
     assert batch.batch_state == BatchState.FINISHED
     assert batch.start_time.replace(tzinfo=timezone.utc) == start
     assert batch.end_time.replace(tzinfo=timezone.utc) == end
+
+
+def test_batch_running_jobs_not_read(job_controller, runner, monkeypatch) -> None:
+    """
+    Test the update of a batch worker when its running jobs cannot be listed.
+
+    A process that ended should be set as finished only when they can, along with
+    the state of its jobs, since the finished processes are not checked again.
+    The other processes should be updated and submitted as usual.
+    """
+    from datetime import datetime, timezone
+    from pathlib import Path
+    from types import SimpleNamespace
+
+    from jobflow import Flow
+    from monty.serialization import dumpfn
+    from qtoolkit.core.data_objects import SubmissionStatus
+
+    from jobflow_remote import submit_flow
+    from jobflow_remote.jobs.data import BATCH_INFO_FILENAME
+    from jobflow_remote.jobs.state import BatchState, JobState
+    from jobflow_remote.remote.data import get_job_path
+    from jobflow_remote.testing import add
+    from jobflow_remote.utils.data import suuid
+
+    worker_name = "test_local_batch_worker"
+    batch_manager = runner.batch_workers[worker_name]
+    batch_manager._init_files_dir()
+
+    # one job executed by a process that ends, two waiting for a process
+    jobs = [add(1, 2) for _ in range(3)]
+    for job in jobs:
+        submit_flow(Flow([job]), worker=worker_name)
+    job_controller.jobs.update_many(
+        {}, {"$set": {"state": JobState.BATCH_SUBMITTED.value}}
+    )
+    ended_uid, started_uid = suuid(), suuid()
+    job_controller.add_batch_process("1", ended_uid, worker_name)
+    job = jobs[0]
+    (batch_manager.running_dir / f"{job.uuid}_{job.index}_{ended_uid}").touch()
+
+    # the processes in the simulated queue
+    queue = ["1"]
+
+    def submit(**_):
+        queue.append(str(len(queue) + 10))
+        return SimpleNamespace(status=SubmissionStatus.SUCCESSFUL, job_id=queue[-1])
+
+    queue_manager = SimpleNamespace(
+        get_jobs_list=lambda **_: [SimpleNamespace(job_id=pid) for pid in queue],
+        submit=submit,
+    )
+    monkeypatch.setattr(runner, "get_queue_manager", lambda _: queue_manager)
+
+    def get_states():
+        batch = job_controller.get_batches(batch_uid=ended_uid)[0]
+        job_info = job_controller.get_job_info(job_id=job.uuid, job_index=job.index)
+        return batch.batch_state, job_info.state
+
+    runner.update_batch_jobs(submit=False)
+    assert get_states() == (BatchState.SUBMITTED, JobState.BATCH_RUNNING)
+
+    # the first process is killed and another one starts, but the running jobs
+    # cannot be listed at that check
+    queue[:] = ["2"]
+    job_controller.add_batch_process("2", started_uid, worker_name)
+    work_dir = runner.get_worker(worker_name).batch.work_dir
+    batch_dir = Path(get_job_path(started_uid, None, work_dir))
+    batch_dir.mkdir(parents=True)
+    dumpfn({"start_time": datetime.now(timezone.utc)}, batch_dir / BATCH_INFO_FILENAME)
+
+    def fail():
+        raise OSError("timed out")
+
+    with monkeypatch.context() as m:
+        m.setattr(batch_manager, "get_running", fail)
+        runner.update_batch_jobs()
+    assert get_states() == (BatchState.SUBMITTED, JobState.BATCH_RUNNING)
+    started = job_controller.get_batches(batch_uid=started_uid)[0]
+    assert started.batch_state == BatchState.RUNNING
+    assert len(queue) > 1
+    assert job_controller.count_batches() == len(queue) + 1
+
+    runner.update_batch_jobs(submit=False)
+    assert get_states() == (BatchState.FINISHED, JobState.REMOTE_ERROR)

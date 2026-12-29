@@ -1245,8 +1245,8 @@ class Runner:
             self.batch_update_run_finished_jobs(batch_manager, worker_name, worker)
 
     def batch_update_running_jobs(
-        self, batch_manager: RemoteBatchManager, worker_name: str, worker
-    ) -> list[tuple[str, int, str]]:
+        self, batch_manager: RemoteBatchManager, worker_name: str, worker: WorkerBase
+    ) -> list[tuple[str, int, str]] | None:
         """Update the status of running jobs.
 
         Parameters
@@ -1260,9 +1260,10 @@ class Runner:
 
         Returns
         -------
-        list
+        list or None
             The list of job ids, job indexes and batch unique ids in the host
-            running directory.
+            running directory or None if the list could not be retrieved from
+            the worker.
         """
         logger.debug("update batch jobs: update running jobs")
         batch_processes = self.job_controller.get_batches(
@@ -1270,7 +1271,6 @@ class Runner:
             batch_state=[BatchState.SUBMITTED, BatchState.RUNNING],
             limit=0,
         )
-        running_jobs = []
         try:
             running_jobs = batch_manager.get_running()
         except Exception:
@@ -1278,6 +1278,8 @@ class Runner:
                 f"error trying to get the list of batch running jobs for worker: {worker_name}",
                 exc_info=True,
             )
+            # Unknown, not empty: deal with that in the batch_update_status method
+            return None
 
         # Set the process state to BATCH_RUNNING for those that are
         # in the BATCH_SUBMITTED and started.
@@ -1367,7 +1369,7 @@ class Runner:
         queue_manager: QueueManager,
         worker_name: str,
         worker: WorkerBase,
-        running_jobs: list[tuple[str, int, str]],
+        running_jobs: list[tuple[str, int, str]] | None,
     ) -> list[str] | None:
         """Update the status of the batch processes.
 
@@ -1385,6 +1387,8 @@ class Runner:
         worker_name
         worker
         running_jobs
+            The list of job ids, job indexes and batch unique ids of the running jobs. If None the list
+            is unknown and the stopped batch processes are left for the next update.
 
         Returns
         -------
@@ -1451,6 +1455,11 @@ class Runner:
                     if worker_name not in self._cached_running_batch_pids:
                         self._cached_running_batch_pids[worker_name] = set()
                     self._cached_running_batch_pids[worker_name].add(pid)
+
+            if running_jobs is None:
+                # The jobs of the stopped processes would stay BATCH_RUNNING, since the
+                # finished processes are not checked again. Leave them for the next update.
+                return list(queued_processes)
 
             for pid in stopped_processes:
                 batch_uid = next(
