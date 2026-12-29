@@ -159,6 +159,7 @@ class RemoteInfo(BaseModel):
 
     step_attempts: int = 0
     queue_state: QState | None = None
+    queue_state_reason: str | None = None
     process_id: str | None = None
     retry_time_limit: datetime | None = None
     error: str | None = None
@@ -684,6 +685,7 @@ def get_reset_job_base_dict() -> dict:
         "remote.retry_time_limit": None,
         "previous_state": None,
         "remote.queue_state": None,
+        "remote.queue_state_reason": None,
         "remote.error": None,
         "remote.queue_out": None,
         "remote.queue_err": None,

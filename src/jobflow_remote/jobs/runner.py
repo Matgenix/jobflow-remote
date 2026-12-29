@@ -1105,6 +1105,12 @@ class Runner:
                                     "remote.queue_state": (
                                         qstate.value if qstate else None
                                     ),
+                                    # QJob has no state_reason in qtoolkit <= 0.1.7
+                                    "remote.queue_state_reason": (
+                                        getattr(qjob, "state_reason", None)
+                                        if qstate == QState.FAILED
+                                        else None
+                                    ),
                                     "state": next_state.value,
                                 }
                             }

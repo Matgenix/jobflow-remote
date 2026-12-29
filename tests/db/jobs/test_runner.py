@@ -93,6 +93,33 @@ def test_delay_download(job_controller, runner, monkeypatch, one_job):
     assert runner.run_one_job(max_seconds=20, job_id=[j.uuid, j.index])
 
 
+@pytest.mark.parametrize(
+    ("queue_state", "reason"), [("FAILED", "OutOfMemoryError"), ("DONE", None)]
+)
+def test_queue_state_reason(
+    job_controller, runner, monkeypatch, one_job, queue_state, reason
+):
+    from qtoolkit.core.data_objects import QJob, QState
+
+    from jobflow_remote.jobs.state import JobState
+    from jobflow_remote.remote.queue import QueueManager
+
+    job_controller.set_job_doc_properties(
+        {"state": JobState.RUNNING.value, "remote.process_id": "1"}, db_id="1"
+    )
+
+    qjob = QJob(job_id="1", state=QState(queue_state))
+    qjob.state_reason = "OutOfMemoryError"
+    monkeypatch.setattr(QueueManager, "get_jobs_list", lambda *a, **k: [qjob])
+    runner.check_run_status()
+    job_info = job_controller.get_job_info(db_id="1")
+    assert job_info.state == JobState.DOWNLOADED
+    assert job_info.remote.queue_state_reason == reason
+
+    job_controller.rerun_job(db_id="1", force=True)
+    assert job_controller.get_job_info(db_id="1").remote.queue_state_reason is None
+
+
 def test_ping_runner_runner(job_controller, runner, monkeypatch, caplog):
     from datetime import datetime
 
