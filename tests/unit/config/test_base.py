@@ -283,6 +283,7 @@ def test_cloud_worker():
     import shlex
 
     from qtoolkit.api import AWSBatchIO
+    from qtoolkit.core.data_objects import QCloudResources
     from qtoolkit.io.slurm import SlurmIO
 
     from jobflow_remote.config.base import CloudWorker, LocalWorker, Project
@@ -318,6 +319,14 @@ def test_cloud_worker():
         "my_cmd",
         *cmd[-3:],
     ]
+
+    cloud_resources = QCloudResources(vcpus=1)
+    worker = CloudWorker(**worker_dict, resources=cloud_resources.as_dict())
+    assert worker.get_resources() == cloud_resources
+    with pytest.raises(ValidationError, match="serialized QResources"):
+        LocalWorker(
+            work_dir="/w", scheduler_type="shell", resources=cloud_resources.as_dict()
+        )
 
     local_worker = LocalWorker(work_dir="/w", scheduler_type="shell")
     assert local_worker.get_execution_cmd("/w/job") == "jf -fe execution run /w/job"

@@ -7,7 +7,7 @@ import shlex
 import traceback
 from enum import Enum
 from pathlib import Path
-from typing import TYPE_CHECKING, Annotated, Any, Literal
+from typing import TYPE_CHECKING, Annotated, Any, ClassVar, Literal
 
 from jobflow import JobStore
 from maggma.stores import MongoStore
@@ -177,6 +177,8 @@ class BatchConfig(BaseModel):
 class WorkerBase(BaseModel):
     """Base class defining the common field for the different types of Worker."""
 
+    _resources_cls: ClassVar[Any] = BaseQResources
+
     type: str = Field(
         description="The discriminator field to determine the worker type"
     )
@@ -249,15 +251,15 @@ class WorkerBase(BaseModel):
     @field_validator("resources")
     @classmethod
     def check_resources(cls, v) -> dict | None:
-        """Check that serialized resources are a QResources or a QCloudResources."""
+        """Check that serialized resources have a class that the worker type accepts."""
         if v:
             try:
                 resources = MontyDecoder().process_decoded(v)
             except Exception as exc:
                 raise ValueError(f"Invalid serialized `resources`: {exc}") from exc
-            if not isinstance(resources, dict | BaseQResources):
+            if not isinstance(resources, dict | cls._resources_cls):
                 raise ValueError(
-                    "`resources` must be a dict or a serialized QResources or QCloudResources"
+                    f"`resources` must be a dict or a serialized {cls._resources_cls.__name__}"
                 )
         return v
 
@@ -308,6 +310,8 @@ class WorkerBase(BaseModel):
 
 class HostWorker(WorkerBase):
     """Base class for the workers that execute commands on a host."""
+
+    _resources_cls: ClassVar[Any] = QResources
 
     scheduler_type: str | dict = Field(
         description="Type of the scheduler. Either a string depending on the values supported by QToolKit "

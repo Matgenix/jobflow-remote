@@ -50,7 +50,7 @@ class BaseCloudStorage(BaseTransfer):
         remote_dir: str | Path,
         skip_files: set[str] | None = None,
     ) -> None:
-        """Upload all files in ``local_dir`` to ``remote_dir``, except the relative paths in ``skip_files``."""
+        """Upload all files in ``local_dir`` to ``remote_dir``, except links and the relative paths in ``skip_files``."""
 
     @abc.abstractmethod
     def download_dir(self, remote_dir: str | Path, local_dir: str | Path) -> None:

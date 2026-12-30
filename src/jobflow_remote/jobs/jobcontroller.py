@@ -3025,7 +3025,7 @@ class JobController:
                 if run_dir:
                     backend = shared_hosts.get_transfer_backend(worker)
                     if safe_remove_job_files(
-                        host=backend, run_dir=run_dir, raise_on_error=False
+                        backend=backend, run_dir=run_dir, raise_on_error=False
                     ):
                         deleted.append(job_info)
         return deleted

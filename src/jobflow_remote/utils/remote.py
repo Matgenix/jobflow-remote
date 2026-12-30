@@ -153,17 +153,17 @@ class UnsafeDeletionError(Exception):
 
 
 def safe_remove_job_files(
-    host: BaseTransfer, run_dir: str | Path | None, raise_on_error: bool = False
+    backend: BaseTransfer, run_dir: str | Path | None, raise_on_error: bool = False
 ) -> bool:
     if not run_dir:
         return False
 
-    remote_files = host.listdir(run_dir)
+    remote_files = backend.listdir(run_dir)
     # safety measure to avoid mistakenly deleting other folders
     if not remote_files:
         return False
     if any(fn in remote_files for fn in ("jfremote_in.json", "jfremote_in.json.gz")):
-        return host.rmtree(path=run_dir, raise_on_error=raise_on_error)
+        return backend.rmtree(path=run_dir, raise_on_error=raise_on_error)
 
     if raise_on_error:
         raise UnsafeDeletionError(

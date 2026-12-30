@@ -1,12 +1,13 @@
 import io
 from datetime import datetime
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Any, get_type_hints
 
 import typer
 from dateutil.tz import tzlocal
 from monty.json import jsanitize
 from monty.serialization import dumpfn
+from pydantic import TypeAdapter
 from qtoolkit.core.data_objects import QResources
 from rich.pretty import pprint
 
@@ -1102,6 +1103,11 @@ def resources(
             exit_with_error_msg(
                 "QCloudResources requires a newer qtoolkit release with cloud support"
             )
+        # the values are strings if they are given as key=value
+        types = get_type_hints(QCloudResources)
+        for key, value in resources.items():
+            if isinstance(value, str):
+                resources[key] = TypeAdapter(types.get(key, Any)).validate_python(value)
         resources = QCloudResources(**resources)
 
     jc = get_job_controller()
