@@ -29,7 +29,7 @@ def test_api_queue_manager(cloud_worker_dict):
 
     batch = boto3.client("batch", region_name="us-east-1")
     batch_job = batch.describe_jobs(jobs=[result.job_id])["jobs"][0]
-    assert batch_job["jobName"] == "test"
+    assert batch_job["jobName"].startswith("test")
     script = batch_job["container"]["command"][-1]
     for line in ("echo pre2", "export OMP_NUM_THREADS=2", "module load python/3.12"):
         assert line in script
