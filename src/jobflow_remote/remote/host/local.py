@@ -131,7 +131,7 @@ class LocalHost(BaseHost):
             return []
 
     def remove(self, path: str | Path) -> None:
-        os.remove(path)
+        Path(path).unlink(missing_ok=True)
 
     def rmtree(self, path: str | Path, raise_on_error: bool = False) -> bool:
         """Recursively delete a directory tree on a local host.

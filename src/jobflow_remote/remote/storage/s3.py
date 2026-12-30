@@ -278,8 +278,9 @@ class S3Storage(BaseCloudStorage):
             for root, _dirs, files in os.walk(base_local):
                 for fname in files:
                     fpath = Path(root) / fname
-                    # Skip broken symlinks and special files (sockets/FIFOs).
-                    if not fpath.is_file():
+                    # Skip symlinks, which can point to large files of other jobs,
+                    # and special files (sockets/FIFOs).
+                    if fpath.is_symlink() or not fpath.is_file():
                         continue
                     rel = fpath.relative_to(base_local).as_posix()
                     if skip_files and rel in skip_files:

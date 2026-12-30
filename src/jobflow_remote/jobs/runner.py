@@ -720,7 +720,7 @@ class Runner:
         if doc.get("remote", {}).get("prerun_cleanup", False):
             try:
                 deleted = safe_remove_job_files(
-                    host=backend, run_dir=run_dir, raise_on_error=True
+                    backend=backend, run_dir=run_dir, raise_on_error=True
                 )
                 # Log as debug. If deletion failed because of an error it will raise.
                 not_string = "" if deleted else "not "

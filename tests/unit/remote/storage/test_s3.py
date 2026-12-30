@@ -22,6 +22,7 @@ def test_put_get(s3_storage, tmp_path):
 
     s3_storage.remove("/jf_work/job/a.txt")
     assert not s3_storage.exists("/jf_work/job")
+    s3_storage.remove("/jf_work/job/a.txt")  # no error if the file does not exist
 
 
 def test_upload_download_dir(s3_storage, tmp_path):
@@ -31,6 +32,8 @@ def test_upload_download_dir(s3_storage, tmp_path):
     (src / "skip.txt").write_text("skip")
     (src / "sub" / "b.txt").write_text("b")
     (src / "broken_link").symlink_to(tmp_path / "does_not_exist")
+    (src / "file_link").symlink_to(src / "a.txt")
+    (src / "folder_link").symlink_to(src / "sub")
 
     s3_storage.upload_dir(src, "/jf_work/job", skip_files={"skip.txt"})
     assert set(s3_storage.listdir("/jf_work/job")) == {"a.txt", "sub"}

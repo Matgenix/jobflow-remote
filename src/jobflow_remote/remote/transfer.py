@@ -92,7 +92,7 @@ class BaseTransfer(MSONable, abc.ABC):
 
     @abc.abstractmethod
     def remove(self, path: str | Path) -> None:
-        """Remove a single file."""
+        """Remove a single file. Nothing happens if the file does not exist."""
 
     @abc.abstractmethod
     def rmtree(self, path: str | Path, raise_on_error: bool = False) -> bool:

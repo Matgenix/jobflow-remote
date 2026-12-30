@@ -848,4 +848,10 @@ def test_cloud_worker(cloud_worker, job_controller, runner, tmp_dir, run_check_c
     set_resources = ["job", "set", "resources", "-did", "2", '{"vcpus": 2}']
     run_check_cli([*set_resources, "-qcr"], required_out="1 jobs modified")
     assert job_controller.get_job_doc(db_id="2").resources == QCloudResources(vcpus=2)
+    # the values are strings and are converted
+    set_resources[-1] = "vcpus=0.5,memory=4096,queue_name=1"
+    run_check_cli([*set_resources, "-qcr", "-r"], required_out="1 jobs modified")
+    assert job_controller.get_job_doc(db_id="2").resources == QCloudResources(
+        vcpus=0.5, memory=4096, queue_name="1"
+    )
     run_check_cli([*set_resources, "-qcr", "-qr"], error=True)
