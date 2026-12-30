@@ -30,9 +30,9 @@ The container never connects to your MongoDB database.
       ``/mnt/jfr/runs/jf_work/29/14/2b/<uuid>_1``. A job can read the folder
       of an earlier job, so flows that pass ``prev_dir`` work as on the
       scratch file system of an HPC center.
-    * When a job ends, its whole folder is copied to the S3 bucket. The bucket
-      keeps these copies, also after the stack is deleted, like a project file
-      system.
+    * When a job ends, its whole folder is copied to the S3 bucket, except
+      symbolic links. The bucket keeps these copies, also after the stack is
+      deleted, like a project file system.
     * If AWS stops a container before the job ends, for example when it runs
       out of memory or reaches its time limit, the files stay on EFS but are
       not copied to S3. If AWS Batch runs the job again, for example after a
@@ -445,7 +445,8 @@ Step 4. Create the Runner credentials
    The commands ask for the three values from the previous step. The secret
    key is not shown while you type or paste it. The profile also makes the
    ``Runner`` retry AWS requests that fail for a short time. If the profile
-   exists already, it is replaced.
+   exists already, it is replaced. If the ``Runner`` is running, restart it to
+   use the new key.
 
    .. code-block:: bash
 
@@ -1655,9 +1656,9 @@ Each job has its own folder:
 
 * While a job runs, its folder is on EFS under ``/mnt/jfr/runs/``. Only the
   containers mount EFS.
-* When the job ends, the whole folder is copied to S3 under
-  ``s3://<bucket>/runs/``. Until then, S3 has only ``jfremote_in.json`` and
-  ``jfremote_out.json`` of the job.
+* When the job ends, the whole folder, except symbolic links, is copied to S3
+  under ``s3://<bucket>/runs/``. Until then, S3 has only ``jfremote_in.json``
+  and ``jfremote_out.json`` of the job.
 * If AWS stops the container before the job ends, the files stay on EFS
   (see the warning at the top of this guide).
 * The bucket keeps the folders after the stack is deleted, unless you set
