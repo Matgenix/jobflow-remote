@@ -2036,7 +2036,8 @@ below when no jobs are queued or running. ``jf -p aws_ht admin reset`` does not
 cancel AWS Batch jobs. The project file and the AWS stack stay.
 
 1. Stop the ``Runner``, empty the database, and start the ``Runner`` again.
-   Answer ``y`` when ``admin reset`` asks.
+   Answer ``y`` when ``admin reset`` asks. Continue with step 2 only if it
+   prints ``The database was reset``.
 
    .. tab-set::
        :sync-group: runner
@@ -2047,7 +2048,7 @@ cancel AWS Batch jobs. The project file and the AWS stack stay.
            .. code-block:: bash
 
                jf -p aws_ht runner shutdown --wait
-               jf -p aws_ht admin reset
+               jf -p aws_ht admin reset $(date +%F)
                jf -p aws_ht runner start
                jf -p aws_ht runner status
 
@@ -2058,7 +2059,7 @@ cancel AWS Batch jobs. The project file and the AWS stack stay.
 
            .. code-block:: bash
 
-               sudo systemctl stop jfr-runner && jf -p aws_ht admin reset && sudo systemctl start jfr-runner && systemctl is-active jfr-runner
+               sudo systemctl stop jfr-runner && jf -p aws_ht admin reset $(date +%F) && sudo systemctl start jfr-runner && systemctl is-active jfr-runner
 
            The last command prints ``active``.
 
