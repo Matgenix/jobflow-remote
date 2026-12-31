@@ -1321,6 +1321,7 @@ that are too small stop jobs.
 
        QUEUE=$(aws cloudformation describe-stacks --stack-name jfr-lab --query "Stacks[0].Outputs[?OutputKey=='CpuJobQueueArn'].OutputValue" --output text) python3 - <<'EOF'
        import os
+       import re
 
        import boto3
 
@@ -1337,6 +1338,7 @@ that are too small stop jobs.
            for job in batch.describe_jobs(jobs=ids[start : start + 100])["jobs"]:
                if not job.get("startedAt"):
                    continue
+               name = re.sub("-[0-9a-f]{12}$", "", job["jobName"])  # without the random suffix
                seconds = (job["stoppedAt"] - job["startedAt"]) / 1000
                asked = {r["type"]: r["value"] for r in job["container"].get("resourceRequirements", [])}
                peak = cpu = ""
@@ -1353,7 +1355,7 @@ that are too small stop jobs.
                        cpu = round(int(values["cpu_usage_usec"]) / 1e6)
                threads = f"{cpu / seconds:.1f}" if cpu != "" and seconds else ""
                print(
-                   f"{job['jobName'][:36]:<36} {seconds / 60:>6.1f} {asked.get('VCPU', ''):>4} "
+                   f"{name[:36]:<36} {seconds / 60:>6.1f} {asked.get('VCPU', ''):>4} "
                    f"{asked.get('MEMORY', ''):>6} {peak:>8} {cpu:>7} {threads:>7}"
                )
        EOF
@@ -1886,6 +1888,31 @@ Retry, stop, or delete jobs
 
 A job goes to ``REMOTE_ERROR`` when an action of the ``Runner`` on AWS fails
 several times in a row, for example while AWS Batch or S3 does not answer.
+Show the error:
+
+.. code-block:: bash
+
+    jf -p aws_ht job info <db_id>
+
+If the error contains ``JOB_ID_UNKNOWN``, AWS Batch may have received the job
+and run it. Cancel it before you retry, rerun, or delete the job. Otherwise the
+job can run twice, or run on after you delete it. The error contains the name of
+the AWS Batch job, which ends with 12 random characters. Type it here:
+
+.. raw:: html
+
+    <div class="jfr-inputs">
+      <label>AWS Batch job name <input data-jfr="batch_job_name" size="50"></label>
+    </div>
+
+In CloudShell, cancel the job if it exists. For the GPU queue, replace
+``CpuJobQueueArn`` with ``GpuJobQueueArn``.
+
+.. code-block:: bash
+
+    QUEUE=$(aws cloudformation describe-stacks --stack-name jfr-lab --query "Stacks[0].Outputs[?OutputKey=='CpuJobQueueArn'].OutputValue" --output text)
+    for ID in $(aws batch list-jobs --job-queue "$QUEUE" --filters name=JOB_NAME,values="<batch_job_name>" --query 'jobSummaryList[].jobId' --output text); do aws batch terminate-job --job-id "$ID" --reason "Submission unknown"; done
+
 Run the failed action of the job again:
 
 .. code-block:: bash
