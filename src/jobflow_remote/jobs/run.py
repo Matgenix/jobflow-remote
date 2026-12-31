@@ -4,12 +4,14 @@ import datetime
 import glob
 import logging
 import os
+import shutil
 import subprocess
 import threading
 import time
 import traceback
 from datetime import timezone
 from multiprocessing import Manager, Process
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 from jobflow import JobStore, initialize_logger
@@ -27,12 +29,13 @@ from jobflow_remote.jobs.data import (
     JobDoc,
 )
 from jobflow_remote.remote.data import get_job_path, get_store_file_paths
+from jobflow_remote.remote.storage.base import normalize_path
 from jobflow_remote.utils.log import initialize_remote_run_log
 
 if TYPE_CHECKING:
-    from pathlib import Path
-
     from jobflow.core.job import Job
+
+    from jobflow_remote.remote.storage import BaseCloudStorage
 
 logger = logging.getLogger(__name__)
 
@@ -124,6 +127,59 @@ def run_remote_job(run_dir: str | Path = ".") -> None:
             dumpfn(output, OUT_FILENAME)
         finally:
             JfrState().reset()
+
+
+def run_cloud_job(
+    storage: BaseCloudStorage, storage_dir: str | Path, local_dir: str | Path
+) -> None:
+    """Run the job of the folder ``storage_dir`` of a cloud storage.
+
+    The job runs in ``local_dir/storage_dir``, and then the folder is uploaded to the
+    storage. The local folder is kept, so later jobs can read it if ``local_dir`` is on
+    a file system shared by all containers.
+    """
+    job_dir = normalize_path(storage_dir)
+    if not job_dir:
+        raise ValueError("The job folder in the storage must not be empty.")
+    run_dir = Path(local_dir, job_dir)
+    in_file = run_dir / IN_FILENAME
+    out_file = run_dir / OUT_FILENAME
+
+    if run_dir.is_dir():
+        # The job was rerun, or the scheduler started it again. In the second case the
+        # output file with the start time is already in the storage.
+        storage.get(f"{job_dir}/{IN_FILENAME}", in_file)
+        job_doc = loadfn(in_file, cls=None)["job_doc"]
+        if job_doc["remote"].get("prerun_cleanup") and not storage.exists(
+            f"{job_dir}/{OUT_FILENAME}"
+        ):
+            shutil.rmtree(run_dir)
+    if not run_dir.is_dir():
+        storage.download_dir(job_dir, run_dir)
+
+    # Upload an output file with only the start time before the job runs.
+    # If the container is killed (time limit, out of memory, Spot reclaim),
+    # the upload in ``finally`` never happens. The Runner then still finds
+    # this file and marks the job as FAILED, as it does for HPC workers.
+    dumpfn({"start_time": datetime.datetime.now(timezone.utc)}, out_file)
+    storage.put(out_file, f"{job_dir}/{OUT_FILENAME}")
+
+    try:
+        run_remote_job(run_dir)
+    finally:
+        # Upload the output file last, so that the job can be completed only if all
+        # the other files are in the storage.
+        try:
+            storage.upload_dir(run_dir, job_dir, skip_files={IN_FILENAME, OUT_FILENAME})
+        except Exception:
+            output = loadfn(out_file, cls=None)
+            error = f"Not all the files were uploaded.\n{traceback.format_exc()}"
+            if output.get("error"):
+                error = f"{output['error']}\n{error}"
+            dumpfn({**output, "error": error}, out_file)
+            raise
+        finally:
+            storage.put(out_file, f"{job_dir}/{OUT_FILENAME}")
 
 
 def ping(start_time, interval=600, filename=BATCH_INFO_FILENAME):
