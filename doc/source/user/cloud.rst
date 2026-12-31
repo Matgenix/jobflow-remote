@@ -1060,6 +1060,7 @@ pulled before.
        cat > Dockerfile <<'EOF'
        FROM public.ecr.aws/docker/library/python:3.12-slim
 
+       ARG CLOUD=aws
        ARG TORCH_INDEX=https://download.pytorch.org/whl/cpu
 
        ENV PIP_NO_CACHE_DIR=1 \
@@ -1070,8 +1071,8 @@ pulled before.
        RUN pip install --upgrade pip && \
            pip install --index-url "$TORCH_INDEX" torch && \
            pip install "numpy<=2.2" "mace-torch>=0.3.16" \
-             "jobflow-remote[aws] @ git+https://github.com/hrushikesh-s/jobflow-remote.git@cloud-worker-docs" \
-             "qtoolkit[aws] @ git+https://github.com/Matgenix/qtoolkit.git@develop" \
+             "jobflow-remote[$CLOUD] @ git+https://github.com/hrushikesh-s/jobflow-remote.git@gcp-batch" \
+             "qtoolkit[$CLOUD] @ git+https://github.com/hrushikesh-s/qtoolkit.git@gcp-batch" \
              "atomate2[pheasy,ase]" "f90nml>=1.3.1" "h5py>=3.6.0" "numba>=0.58.1" \
              "scikit-learn>=1.0.2" "spglib>=1.16.3" && \
            pip install --no-deps "pheasy @ git+https://gitlab.com/hpsahasrabuddhe/pheasy.git@4c054baf2abf06a7e002f492004bea3686475222"

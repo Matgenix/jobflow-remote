@@ -198,7 +198,7 @@ Step 4. Install jobflow-remote and create the project file
                        "taskSpec": {
                            "runnables": [{"container": {"imageUri": image}}],
                            "computeResource": {"cpuMilli": 1000, "memoryMib": 1800},
-                           "maxRunDuration": "7200s",
+                           "maxRunDuration": "172800s",
                            # Run a job again only if Google takes back its Spot VM (exit code 50001).
                            "maxRetryCount": 2,
                            "lifecyclePolicies": [
@@ -412,17 +412,8 @@ this folder.
     mkdir -p ~/jfr_image && cd ~/jfr_image
 
 Create the ``Dockerfile`` there, as in item 1 of :ref:`cloud_build_image` of the
-AWS guide. Then replace the two packages for AWS with those for Google Cloud:
-
-.. code-block:: bash
-
-    sed -i -e 's|jobflow-remote\[aws\] @ [^"]*|jobflow-remote[gcp] @ git+https://github.com/hrushikesh-s/jobflow-remote.git@gcp-batch|' -e 's|qtoolkit\[aws\] @ [^"]*|qtoolkit[gcp] @ git+https://github.com/hrushikesh-s/qtoolkit.git@gcp-batch|' Dockerfile
-
-The PyTorch of this ``Dockerfile`` runs on CPUs. For a GPU image, change it first:
-
-.. code-block:: bash
-
-    sed -i 's|whl/cpu|whl/cu124|' Dockerfile
+AWS guide. The build argument ``CLOUD`` in the block below installs the packages for
+Google Cloud. For a GPU image, replace ``whl/cpu`` with ``whl/cu124`` in the block.
 
 Build the image in the same folder. Give every build a new tag. Type the tag and a
 name for the worker of this image into the boxes.
@@ -438,10 +429,11 @@ name for the worker of this image into the boxes.
 
     PROJECT=$(gcloud config get-value project) REGION=us-central1 IMAGE_TAG="<image_tag>"
     IMAGE=$REGION-docker.pkg.dev/$PROJECT/jfr-lab/jobs:$IMAGE_TAG
+    TORCH_INDEX=https://download.pytorch.org/whl/cpu
     cat > cloudbuild.yaml <<EOF
     steps:
       - name: gcr.io/cloud-builders/docker
-        args: [build, -t, $IMAGE, .]
+        args: [build, --build-arg, CLOUD=gcp, --build-arg, TORCH_INDEX=$TORCH_INDEX, -t, $IMAGE, .]
     images: [$IMAGE]
     timeout: 7200s
     serviceAccount: projects/$PROJECT/serviceAccounts/jfr-lab-build@$PROJECT.iam.gserviceaccount.com
@@ -486,7 +478,7 @@ Google Cloud Batch chooses a machine type that has the requested ``vcpus`` and
         },
     )
 
-* A job without ``time_limit`` stops after 2 hours, the ``maxRunDuration`` of the
+* A job without ``time_limit`` stops after 48 hours, the ``maxRunDuration`` of the
   ``job_template``.
 * ``STANDARD`` is an On-Demand VM, and ``SPOT`` is a cheaper VM that Google can
   take back at any time. The job then starts again from the beginning, at most 2
@@ -540,7 +532,9 @@ into the box. The commands of this section update as you type.
       jf -p gcp_ht job info <db_id>
 
 * **Logs and the reason of a failure.** The same command prints ``process_id``,
-  the Google Cloud Batch job id. Type this id here:
+  the Google Cloud Batch job id. If the code of the job failed, ``error`` has the
+  message. If Google Cloud Batch stopped the job, for example at its time limit,
+  ``queue_state_reason`` has the reason. Type the job id here:
 
   .. raw:: html
 
@@ -554,7 +548,34 @@ into the box. The commands of this section update as you type.
 
       JOB="<batch_job_id>"
       gcloud batch jobs describe $JOB --location=us-central1 --format="yaml(status)"
-      gcloud logging read "labels.job_uid=$(gcloud batch jobs describe $JOB --location=us-central1 --format='value(uid)')" --order=asc --format="value(textPayload)" --limit=1000
+      gcloud logging read "labels.job_uid=$(gcloud batch jobs describe $JOB --location=us-central1 --format='value(uid)')" --order=asc --format="value(textPayload)"
+
+* **Unknown submission.** If the error of a job in ``REMOTE_ERROR`` contains
+  ``JOB_ID_UNKNOWN``, Google Cloud Batch may have received the job and run it. Cancel
+  it before you retry, rerun, or delete the job. Type the ``job_id`` from the error into
+  the box above, and run in Cloud Shell:
+
+  .. code-block:: bash
+
+      gcloud batch jobs cancel <batch_job_id> --location=us-central1 --quiet
+
+  An error that the job was not found means that there is nothing to cancel.
+
+* **Download a job folder.** The bucket has a copy of the folder of each finished job.
+  Type ``run_dir`` from the information of the job here:
+
+  .. raw:: html
+
+      <div class="jfr-inputs">
+        <label>run_dir <input data-jfr="run_dir" size="60"></label>
+      </div>
+
+  Then, in Cloud Shell, copy the folder and download it to your computer:
+
+  .. code-block:: bash
+
+      RUN_DIR="<run_dir>"
+      gcloud storage cp --recursive "gs://jfr-lab-$(gcloud config get-value project)/runs$RUN_DIR" . && tar czf job_folder.tar.gz "$(basename "$RUN_DIR")" && cloudshell download job_folder.tar.gz
 
 * **Disk space.** The job folders stay on the disk and in the bucket. Check the
   disk with ``df -h /mnt/disks/jfr``. When no jobs run, make the disk larger in
@@ -568,25 +589,84 @@ into the box. The commands of this section update as you type.
 
       sudo resize2fs /dev/disk/by-id/google-jfr-runs
 
+* **Start over.** To delete all jobs and their folders, wait until no jobs are queued
+  or running. On the VM, stop the ``Runner`` and empty the database. Answer ``y`` when
+  ``admin reset`` asks.
+
+  .. code-block:: bash
+
+      sudo systemctl stop jfr-runner && jf -p gcp_ht admin reset $(date +%F)
+
+  Continue only if the last line is ``The database was reset``. Delete the job folders
+  on the disk and in the bucket, and start the ``Runner``:
+
+  .. code-block:: bash
+
+      sudo rm -rf /mnt/disks/jfr/runs
+      gcloud storage rm --recursive gs://jfr-lab-$(gcloud config get-value project)/runs
+      sudo systemctl start jfr-runner && systemctl is-active jfr-runner
+
+* **Update jobflow-remote.** The ``Runner`` and the images need the same version, so
+  update both when no jobs are queued or running. Do Part 2, Step 1 again with a new
+  image tag and the same worker name. Then, on the VM:
+
+  .. code-block:: bash
+
+      uv pip install --reinstall-package jobflow-remote --reinstall-package qtoolkit "jobflow-remote[gcp] @ git+https://github.com/hrushikesh-s/jobflow-remote.git@gcp-batch" "qtoolkit[gcp] @ git+https://github.com/hrushikesh-s/qtoolkit.git@gcp-batch"
+      sudo systemctl restart jfr-runner && systemctl is-active jfr-runner
+
 .. raw:: html
    :file: ../_static/jfr_inputs.html
 
 Deleting the setup
 ==================
 
-Run this in Cloud Shell when no jobs run. It deletes the VM, its MongoDB database,
-and the disk with the job folders. The bucket, the images, and the service accounts
-stay.
+These steps delete the VM with its MongoDB database, and the disk with all job folders.
+The bucket and its copies of the job folders are kept.
 
-.. code-block:: bash
+1. On the VM, stop the ``Runner`` and then the jobs that are still queued or
+   running. A job that runs without the VM keeps costing money until its time limit.
 
-    gcloud compute instances delete jfr-runner --zone=us-central1-a --quiet
-    gcloud compute disks delete jfr-runs --zone=us-central1-a --quiet
-    gcloud compute firewall-rules delete jfr-lab-ssh jfr-lab-nfs --quiet
-    gcloud compute networks subnets delete jfr-lab --region=us-central1 --quiet
-    gcloud compute networks delete jfr-lab --quiet
+   .. code-block:: bash
 
-To delete the bucket with all copies of the job folders and the images too:
+       sudo systemctl disable --now jfr-runner
+       jf -p gcp_ht job stop -s SUBMITTED -s RUNNING
+       gcloud batch jobs list --location=us-central1 --filter="NOT status.state:(SUCCEEDED FAILED CANCELLED)"
+
+   Run the last command again until it lists no jobs. If a job stays, stop it with
+   ``gcloud batch jobs cancel <name>``, with the name from the list.
+
+2. On the VM, copy the MongoDB data and all job folders to the bucket. This also
+   copies the folders of jobs that were stopped before they ended.
+
+   .. code-block:: bash
+
+       BUCKET=gs://jfr-lab-$(gcloud config get-value project)
+       mongodump --gzip --archive=jfr_gcp.gz && \
+       gcloud storage cp jfr_gcp.gz $BUCKET/mongodump/jfr_gcp.gz && \
+       sudo gcloud storage rsync /mnt/disks/jfr/runs $BUCKET/runs --recursive && echo "copy done"
+
+   Continue only if the last line is ``copy done``. To load the outputs into your
+   local MongoDB, download ``mongodump/jfr_gcp.gz`` from the bucket in the Google
+   Cloud Console and run on your computer:
+
+   .. code-block:: bash
+
+       mongorestore --gzip --archive=jfr_gcp.gz --nsInclude 'jfr_gcp_outputs.*'
+
+3. In Cloud Shell, delete the VM, the disk, and the network:
+
+   .. code-block:: bash
+
+       gcloud compute instances delete jfr-runner --zone=us-central1-a --quiet
+       gcloud compute disks delete jfr-runs --zone=us-central1-a --quiet
+       gcloud compute firewall-rules delete jfr-lab-ssh jfr-lab-nfs --quiet
+       gcloud compute networks subnets delete jfr-lab --region=us-central1 --quiet
+       gcloud compute networks delete jfr-lab --quiet
+
+The bucket and the images stay and cost money every month. The service accounts are
+free. To delete the bucket with all job folders and the database copy in it, and the
+images:
 
 .. code-block:: bash
 
