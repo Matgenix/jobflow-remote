@@ -244,3 +244,88 @@ def test_optional_store(job_controller, runner, two_flows_four_jobs):
         == "docs"
     )
     assert len(runner._cached_jobstores) == 2
+
+
+@pytest.mark.parametrize(
+    "cloud_worker", ["cloud_worker_dict", "gcp_worker_dict"], indirect=True
+)
+def test_cloud_worker(cloud_worker, job_controller, runner, monkeypatch, caplog):
+    from jobflow import Flow
+    from qtoolkit.core.data_objects import (
+        QCloudResources,
+        QJob,
+        QState,
+        SubmissionResult,
+        SubmissionStatus,
+    )
+
+    from jobflow_remote import submit_flow
+    from jobflow_remote.jobs.state import JobState
+    from jobflow_remote.remote.api_queue import APIQueueManager
+    from jobflow_remote.utils.examples import read_file, write_file
+
+    # the second job reads a file from the folder of the first one
+    j1 = write_file("hello")
+    j2 = read_file(j1.output)
+    submit_flow(
+        Flow([j1, j2]),
+        worker="test_cloud_worker",
+        resources=QCloudResources(vcpus=2, memory=4096),
+    )
+
+    runner.run_all_jobs(max_seconds=30)
+    assert job_controller.count_jobs(states=JobState.COMPLETED) == 2
+    assert job_controller.get_job_output(job_id=j2.uuid) == "hello"
+    job_info = job_controller.get_job_info(job_id=j1.uuid)
+    storage = runner.get_transfer_backend("test_cloud_worker")
+    assert "shared.txt" in storage.listdir(job_info.run_dir)
+    # the Runner does not look for the queue files
+    assert "queue.out" not in caplog.text
+    with pytest.raises(TypeError, match="does not have a host"):
+        runner.get_host("test_cloud_worker")
+
+    # the scheduler can put a running job in the queue again
+    job_controller.set_job_state(JobState.RUNNING, job_id=j1.uuid)
+    qjob = QJob(job_id=job_info.remote.process_id, state=QState.QUEUED)
+    monkeypatch.setattr(APIQueueManager, "get_jobs_list", lambda *a, **k: [qjob])
+    runner.check_run_status()
+    assert job_controller.get_job_info(job_id=j1.uuid).state == JobState.SUBMITTED
+
+    # in a rerun that keeps the files only the output file is deleted
+    job_controller.rerun_job(job_id=j2.uuid, force=True, delete_files=False)
+    runner.checkout()
+    runner.advance_state([JobState.CHECKED_OUT.value])
+    files = storage.listdir(job_controller.get_job_info(job_id=j2.uuid).run_dir)
+    assert "jfremote_out.json" not in files
+    assert "remote_job_data.json" in files
+
+    # the job may have been submitted, so the submission is not repeated
+    result = SubmissionResult(status=SubmissionStatus.JOB_ID_UNKNOWN)
+    monkeypatch.setattr(APIQueueManager, "submit", lambda *a, **k: result)
+    runner.advance_state([JobState.UPLOADED.value])
+    job_info = job_controller.get_job_info(job_id=j2.uuid)
+    assert job_info.state == JobState.REMOTE_ERROR
+    assert f"Job name: read_file, run_dir: {job_info.run_dir}" in job_info.remote.error
+
+
+def test_unsupported_resources(cloud_worker, job_controller, runner):
+    from qtoolkit.core.data_objects import QCloudResources, QResources
+
+    from jobflow_remote import submit_flow
+    from jobflow_remote.jobs.state import JobState
+    from jobflow_remote.testing import add
+
+    for worker, resources in (
+        ("test_local_worker", QCloudResources(vcpus=2)),
+        ("test_cloud_worker", QResources(processes=2)),
+    ):
+        job = add(1, 2)
+        submit_flow(job, worker=worker, resources=resources)
+        assert runner.run_one_job(max_seconds=10, job_id=[job.uuid, job.index])
+
+        job_info = job_controller.get_job_info(job_id=job.uuid)
+        assert job_info.state == JobState.REMOTE_ERROR
+        # it is not retried
+        assert job_info.remote.step_attempts == 0
+        error = f"does not support {type(resources).__name__} resources"
+        assert error in job_info.remote.error

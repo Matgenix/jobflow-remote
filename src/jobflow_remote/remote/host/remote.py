@@ -397,7 +397,12 @@ class RemoteHost(BaseHost):
     def remove(self, path: str | Path) -> None:
         self._check_connected()
 
-        self._execute_remote_func(lambda host: host.connection.sftp().remove, str(path))
+        try:
+            self._execute_remote_func(
+                lambda host: host.connection.sftp().remove, str(path)
+            )
+        except FileNotFoundError:
+            pass
 
     def rmtree(self, path: str | Path, raise_on_error: bool = False) -> bool:
         """Recursively delete a directory tree on a remote host.

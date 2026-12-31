@@ -4,12 +4,13 @@ import logging
 from typing import TYPE_CHECKING, ClassVar
 
 from jobflow_remote import ConfigManager
+from jobflow_remote.remote.host import BaseHost
 
 if TYPE_CHECKING:
     from pathlib import Path
 
     from jobflow_remote.config.base import Project
-    from jobflow_remote.remote.host.base import BaseHost
+    from jobflow_remote.remote.transfer import BaseTransfer
 
 logger = logging.getLogger(__name__)
 
@@ -39,7 +40,7 @@ class SharedHosts:
 
     _instance: SharedHosts = None
     _ref_count: int = 0
-    _hosts: ClassVar[dict[str, BaseHost]] = {}
+    _hosts: ClassVar[dict[str, BaseTransfer]] = {}
     _project: Project | None = None
 
     def __new__(cls, *args, **kwargs):
@@ -73,10 +74,33 @@ class SharedHosts:
                 "at the same time."
             )
 
+    def get_transfer_backend(self, worker: str) -> BaseTransfer:
+        """
+        Return the shared host or cloud storage, if already defined, otherwise
+        retrieve it from the project and connect it.
+
+        Parameters
+        ----------
+        worker
+            The name of a worker defined in the project
+        Returns
+        -------
+        BaseTransfer
+            The shared host or cloud storage.
+        """
+        if worker not in self._project.workers:
+            raise ValueError(f"Worker {worker} not defined in {self._project.name}")
+        if worker in self._hosts:
+            return self._hosts[worker]
+
+        backend = self._project.workers[worker].get_transfer_backend()
+        backend.connect()
+        self._hosts[worker] = backend
+        return backend
+
     def get_host(self, worker: str) -> BaseHost:
         """
-        Return the shared host, if already defined, otherwise retrieve
-        the host from the project and connect it.
+        Return the shared host. Raises an error if the worker does not have a host.
 
         Parameters
         ----------
@@ -87,14 +111,9 @@ class SharedHosts:
         BaseHost
             The shared host.
         """
-        if worker not in self._project.workers:
-            raise ValueError(f"Worker {worker} not defined in {self._project.name}")
-        if worker in self._hosts:
-            return self._hosts[worker]
-
-        host = self._project.workers[worker].get_host()
-        host.connect()
-        self._hosts[worker] = host
+        host = self.get_transfer_backend(worker)
+        if not isinstance(host, BaseHost):
+            raise TypeError(f"The worker {worker} does not have a host")
         return host
 
     def close_hosts(self) -> None:
@@ -134,17 +153,17 @@ class UnsafeDeletionError(Exception):
 
 
 def safe_remove_job_files(
-    host: BaseHost, run_dir: str | Path | None, raise_on_error: bool = False
+    backend: BaseTransfer, run_dir: str | Path | None, raise_on_error: bool = False
 ) -> bool:
     if not run_dir:
         return False
 
-    remote_files = host.listdir(run_dir)
+    remote_files = backend.listdir(run_dir)
     # safety measure to avoid mistakenly deleting other folders
     if not remote_files:
         return False
     if any(fn in remote_files for fn in ("jfremote_in.json", "jfremote_in.json.gz")):
-        return host.rmtree(path=run_dir, raise_on_error=raise_on_error)
+        return backend.rmtree(path=run_dir, raise_on_error=raise_on_error)
 
     if raise_on_error:
         raise UnsafeDeletionError(

@@ -2,7 +2,7 @@ from collections import defaultdict
 from datetime import datetime, timezone
 from enum import Enum
 from functools import cached_property
-from typing import Any
+from typing import Any, TypeAlias
 
 from jobflow import Flow, Job
 from monty.json import MontyDecoder, jsanitize
@@ -17,12 +17,16 @@ from jobflow_remote.jobs.state import (
     JobState,
 )
 
+try:
+    from qtoolkit.core.data_objects import BaseQResources
+except ImportError:  # older qtoolkit releases
+    BaseQResources = QResources
+
+ResourcesType: TypeAlias = BaseQResources | dict | None
+
 IN_FILENAME = "jfremote_in.json"
 OUT_FILENAME = "jfremote_out.json"
 BATCH_INFO_FILENAME = "batch_info.json"
-
-# The classes (and their subclasses) accepted as resources of a JobDoc.
-_RESOURCES_CLASSES = (QResources,)
 
 
 def get_initial_job_doc_dict(
@@ -31,7 +35,7 @@ def get_initial_job_doc_dict(
     db_id: str,
     worker: str,
     exec_config: ExecutionConfig | None,
-    resources: dict | QResources | None,
+    resources: ResourcesType,
     priority: int,
 ) -> dict:
     """
@@ -333,7 +337,7 @@ class JobDoc(BaseModel):
     # pydantic would convert into QResources any dict that is a valid input
     # for it (e.g. an empty dict). Serialized resources are deserialized in
     # resources_validator.
-    resources: InstanceOf[QResources] | dict | None = None
+    resources: InstanceOf[BaseQResources] | dict | None = None
 
     stored_data: dict | None = None
 
@@ -359,7 +363,7 @@ class JobDoc(BaseModel):
         )
         d["job"] = jsanitize(job, strict=True, allow_bson=True)
         # required since the resources are not serialized otherwise
-        if isinstance(self.resources, _RESOURCES_CLASSES):
+        if isinstance(self.resources, BaseQResources):
             d["resources"] = self.resources.as_dict()
         return d
 
@@ -411,7 +415,7 @@ class JobDoc(BaseModel):
                     f"Error while deserializing the resources as "
                     f"{value['@class']}: {exc}"
                 ) from exc
-            if isinstance(decoded, _RESOURCES_CLASSES):
+            if isinstance(decoded, BaseQResources):
                 return decoded
         return value
 

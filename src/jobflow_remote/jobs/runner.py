@@ -16,7 +16,7 @@ import uuid
 from collections import OrderedDict, defaultdict
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 
 from monty.json import MontyDecoder
 from qtoolkit.core.data_objects import QState, SubmissionStatus
@@ -26,6 +26,7 @@ from jobflow_remote import JobController
 from jobflow_remote.config.base import (
     ConfigError,
     ExecutionConfig,
+    HostWorker,
     LogLevel,
     Project,
     RunnerOptions,
@@ -40,6 +41,7 @@ from jobflow_remote.jobs.data import (
     RemoteError,
 )
 from jobflow_remote.jobs.state import BatchState, JobState
+from jobflow_remote.remote import build_queue_manager
 from jobflow_remote.remote.data import (
     get_job_path,
     get_local_data_path,
@@ -48,6 +50,7 @@ from jobflow_remote.remote.data import (
     get_remote_store_filenames,
     resolve_job_dict_args,
 )
+from jobflow_remote.remote.host import BaseHost
 from jobflow_remote.remote.queue import ERR_FNAME, OUT_FNAME, QueueManager, set_name_out
 from jobflow_remote.utils.data import suuid
 from jobflow_remote.utils.db import MissingDocumentError
@@ -58,7 +61,8 @@ from jobflow_remote.utils.schedule import SafeScheduler
 if TYPE_CHECKING:
     from jobflow.core.store import JobStore
 
-    from jobflow_remote.remote.host import BaseHost
+    from jobflow_remote.remote.api_queue import APIQueueManager
+    from jobflow_remote.remote.transfer import BaseTransfer
     from jobflow_remote.utils.db import MongoLock
 
 logger = logging.getLogger(__name__)
@@ -119,27 +123,27 @@ class Runner:
         self.project_name = self.project.name
         self.job_controller: JobController = JobController.from_project(self.project)
         self.workers: dict[str, WorkerBase] = self.project.workers
-        # Build the dictionary of hosts. The reference is the worker name.
-        # If two hosts match, use the same instance
-        self.hosts: dict[str, BaseHost] = {}
+        # Build the dictionary of transfer backends (hosts or cloud storages). The
+        # reference is the worker name. If two of them match, use the same instance
+        self.transfer_backends: dict[str, BaseTransfer] = {}
         for wname, w in self.workers.items():
-            new_host = w.get_host()
-            for host in self.hosts.values():
-                if new_host == host:
-                    self.hosts[wname] = host
+            new_backend = w.get_transfer_backend()
+            for backend in self.transfer_backends.values():
+                if new_backend == backend:
+                    self.transfer_backends[wname] = backend
                     break
             else:
-                self.hosts[wname] = new_host
+                self.transfer_backends[wname] = new_backend
         self.limited_workers = {
             name: {"max": w.max_jobs, "current": 0}
             for name, w in self.workers.items()
-            if w.max_jobs and not w.batch
+            if w.max_jobs and not w.is_batch
         }
         self.batch_workers = {}
         for wname, w in self.workers.items():
-            if w.batch is not None:
+            if w.is_batch:
                 self.batch_workers[wname] = RemoteBatchManager(
-                    self.hosts[wname], w.batch.jobs_handle_dir
+                    self.transfer_backends[wname], w.batch.jobs_handle_dir
                 )
         self.queue_managers: dict = {}
         log_level = log_level if log_level is not None else self.project.log_level
@@ -168,15 +172,15 @@ class Runner:
         self._cached_running_batch_pids: dict[str, set] = {}
 
         if connect_interactive:
-            for host_name, host in self.hosts.items():
+            for worker_name, backend in self.transfer_backends.items():
                 if (
-                    host.interactive_login
-                    and not host.is_connected
+                    backend.interactive_login
+                    and not backend.is_connected
                     and Confirm.ask(
-                        f"Do you want to open the connection for the host of the {host_name} worker?"
+                        f"Do you want to open the connection for the host of the {worker_name} worker?"
                     )
                 ):
-                    host.connect()
+                    backend.connect()
         self.runner_host = socket.gethostname()
         self.pinged_db = False
 
@@ -212,10 +216,29 @@ class Runner:
             )
         return self.workers[worker_name]
 
+    def get_transfer_backend(self, worker_name: str) -> BaseTransfer:
+        """
+        Get the host or cloud storage associated to a worker from the pool
+        instantiated by the Runner.
+
+        Parameters
+        ----------
+        worker_name
+            The name of the worker.
+
+        Returns
+        -------
+            An instance of the host or cloud storage associated to the worker.
+        """
+        backend = self.transfer_backends[worker_name]
+        if not backend.is_connected:
+            backend.connect()
+        return backend
+
     def get_host(self, worker_name: str) -> BaseHost:
         """
-        Get the host associated to a worker from the pool of hosts instantiated
-        by the Runner.
+        Get the host associated to a worker. Raises an error if the worker does
+        not have a host.
 
         Parameters
         ----------
@@ -226,14 +249,14 @@ class Runner:
         -------
             An instance of the Host associated to the worker.
         """
-        host = self.hosts[worker_name]
-        if not host.is_connected:
-            host.connect()
+        host = self.get_transfer_backend(worker_name)
+        if not isinstance(host, BaseHost):
+            raise TypeError(f"The worker {worker_name} does not have a host")
         return host
 
-    def get_queue_manager(self, worker_name: str) -> QueueManager:
+    def get_queue_manager(self, worker_name: str) -> QueueManager | APIQueueManager:
         """
-        Get an instance of the queue manager associated to a worker, based on its host.
+        Get an instance of the queue manager associated to a worker.
 
         Parameters
         ----------
@@ -242,12 +265,15 @@ class Runner:
 
         Returns
         -------
-             An instance of the QueueManager associated to the worker.
+             An instance of the QueueManager or APIQueueManager associated to the worker.
         """
         if worker_name not in self.queue_managers:
             worker = self.get_worker(worker_name)
-            self.queue_managers[worker_name] = QueueManager(
-                worker.get_scheduler_io(), self.get_host(worker_name)
+            host = (
+                self.get_host(worker_name) if isinstance(worker, HostWorker) else None
+            )
+            self.queue_managers[worker_name] = build_queue_manager(
+                worker.get_scheduler_io(), host
             )
         return self.queue_managers[worker_name]
 
@@ -686,7 +712,7 @@ class Runner:
         job_dict = doc["job"]
 
         worker = self.get_worker(doc["worker"])
-        host = self.get_host(doc["worker"])
+        backend = self.get_transfer_backend(doc["worker"])
 
         # if prerun_cleanup is specified (job was likely rerun) delete the folder before
         # reuploading the data
@@ -694,7 +720,7 @@ class Runner:
         if doc.get("remote", {}).get("prerun_cleanup", False):
             try:
                 deleted = safe_remove_job_files(
-                    host=host, run_dir=run_dir, raise_on_error=True
+                    backend=backend, run_dir=run_dir, raise_on_error=True
                 )
                 # Log as debug. If deletion failed because of an error it will raise.
                 not_string = "" if deleted else "not "
@@ -732,10 +758,12 @@ class Runner:
         # serializer could undergo refactoring and this could break deserialization
         # of older FWs. It is set in the FireTask at runtime.
         remote_store = get_remote_store(
-            store=store, work_dir=remote_path, config_dict=self.project.remote_jobstore
+            store=store,
+            work_dir=worker.get_remote_store_dir(remote_path),
+            config_dict=self.project.remote_jobstore,
         )
 
-        created = host.mkdir(remote_path)
+        created = backend.mkdir(remote_path)
         if not created:
             err_msg = (
                 f"Could not create remote directory {remote_path} for db_id {db_id}"
@@ -745,8 +773,12 @@ class Runner:
 
         serialized_input = get_remote_in_file(job_dict, remote_store, doc)
 
+        if worker.is_cloud:
+            # run_cloud_job uses this file to check if the input was already started.
+            backend.remove(Path(remote_path, OUT_FILENAME))
+
         path_file = Path(remote_path, IN_FILENAME)
-        host.put(serialized_input, str(path_file))
+        backend.put(serialized_input, str(path_file))
 
         set_output = {
             "$set": {
@@ -780,8 +812,7 @@ class Runner:
 
         remote_path = Path(doc["run_dir"])
 
-        execution_cmd = worker.execution_cmd or "jf -fe execution run {}"
-        script_commands = [execution_cmd.format(remote_path)]
+        script_commands = [worker.get_execution_cmd(remote_path)]
 
         queue_manager = self.get_queue_manager(worker_name)
         qout_fpath = remote_path / OUT_FNAME
@@ -804,7 +835,7 @@ class Runner:
             set_name_out(
                 resources, job_dict["name"], out_fpath=qout_fpath, err_fpath=qerr_fpath
             )
-            shell_manager = queue_manager.get_shell_manager()
+            shell_manager = cast("QueueManager", queue_manager).get_shell_manager()
             shell_manager.write_submission_script(
                 commands=script_commands,
                 pre_run=exec_config.pre_run,
@@ -825,14 +856,11 @@ class Runner:
                 }
             }
         else:
-            # decode in case it contains a QResources. It was not deserialized before.
+            # decode in case it contains a QResources or a QCloudResources.
             resources = (
                 MontyDecoder().process_decoded(doc["resources"])
-                or worker.resources
+                or worker.get_resources()
                 or {}
-            )
-            set_name_out(
-                resources, job_dict["name"], out_fpath=qout_fpath, err_fpath=qerr_fpath
             )
 
             pre_run = worker.pre_run or ""
@@ -842,6 +870,9 @@ class Runner:
             if exec_config.post_run:
                 post_run += "\n" + exec_config.post_run
 
+            resources = queue_manager.set_job_options(
+                resources, job_dict["name"], out_fpath=qout_fpath, err_fpath=qerr_fpath
+            )
             submit_result = queue_manager.submit(
                 commands=script_commands,
                 pre_run=pre_run,
@@ -850,7 +881,6 @@ class Runner:
                 export=exec_config.export,
                 modules=exec_config.modules,
                 work_dir=remote_path,
-                create_submit_dir=False,
             )
 
             if submit_result.status == SubmissionStatus.FAILED:
@@ -858,8 +888,8 @@ class Runner:
                 raise RemoteError(err_msg, no_retry=False)
             if submit_result.status == SubmissionStatus.JOB_ID_UNKNOWN:
                 err_msg = (
-                    "submission succeeded but ID not known. Job may be running "
-                    f"but status cannot be checked. {submit_result!r}"
+                    "The job may have been submitted, but its ID is not known. Job name: "
+                    f"{job_dict['name']}, run_dir: {remote_path}. {submit_result!r}"
                 )
                 raise RemoteError(err_msg, no_retry=True)
             if submit_result.status == SubmissionStatus.SUCCESSFUL:
@@ -897,7 +927,7 @@ class Runner:
         # from SUBMITTED/RUNNING to DOWNLOADED in case of local worker
         worker = self.get_worker(doc["worker"])
         if not worker.is_local:
-            host = self.get_host(doc["worker"])
+            backend = self.get_transfer_backend(doc["worker"])
             store = self.get_jobstore(job_dict["hosts"][-1])
 
             remote_path = doc["run_dir"]
@@ -917,7 +947,7 @@ class Runner:
                 remote_file_path = str(Path(remote_path, fname))
                 local_file_path = Path(local_path, fname)
                 try:
-                    host.get(remote_file_path, str(local_file_path))
+                    backend.get(remote_file_path, str(local_file_path))
                 except FileNotFoundError as exc:
                     # fabric may still create an empty local file even if the remote
                     # file does not exist. Remove it to avoid errors when checking
@@ -933,9 +963,11 @@ class Runner:
                     logger.warning(err_msg)
 
             # download the queue files first, so if an error is triggered
-            # afterwards they can be inserted in the DB
-            for fn in ("queue.out", "queue.err"):
-                download_file(fn, mandatory=False)
+            # afterwards they can be inserted in the DB. Cloud workers have no
+            # queue files. The cloud scheduler keeps stdout and stderr in its logs.
+            if not worker.is_cloud:
+                for fn in ("queue.out", "queue.err"):
+                    download_file(fn, mandatory=False)
 
             # only the output file is mandatory. If the others are missing
             # it will be dealt with by the complete. The output file may contain
@@ -1033,9 +1065,12 @@ class Runner:
             try:
                 ids_list = list(ids_docs)
                 queue = self.get_queue_manager(worker_name)
-                qjobs = queue.get_jobs_list(
-                    jobs=ids_list, user=worker.scheduler_username
+                user = (
+                    worker.scheduler_username
+                    if isinstance(worker, HostWorker)
+                    else None
                 )
+                qjobs = queue.get_jobs_list(jobs=ids_list, user=user)
                 qjobs_dict = {
                     qjob.job_id: qjob for qjob in qjobs if qjob.job_id in ids_list
                 }
@@ -1062,6 +1097,17 @@ class Runner:
                     start_time = datetime.now(timezone.utc)
                     logger.debug(
                         f"remote job with id {remote_doc['process_id']} is running"
+                    )
+                elif (
+                    worker.is_cloud
+                    and qstate == QState.QUEUED
+                    and doc["state"] == JobState.RUNNING.value
+                ):
+                    # The cloud scheduler queued the job again for a new attempt,
+                    # e.g. after a Spot reclaim on AWS Batch.
+                    next_state = JobState.SUBMITTED
+                    logger.info(
+                        f"remote job with id {remote_doc['process_id']} is queued again for a new attempt"
                     )
                 elif qstate in [None, QState.DONE, QState.FAILED]:
                     # if the worker is local go directly to DOWNLOADED, as files
@@ -1173,7 +1219,7 @@ class Runner:
         logger.debug("update batch jobs")
         for worker_name, batch_manager in self.batch_workers.items():
             worker = self.get_worker(worker_name)
-            queue_manager = self.get_queue_manager(worker_name)
+            queue_manager = cast("QueueManager", self.get_queue_manager(worker_name))
             # first check the processes that are running from the folder
             # and set them to running if needed
             running_jobs = self.batch_update_running_jobs(
@@ -1503,7 +1549,7 @@ class Runner:
             f"submitting {n_processes_to_submit} batch jobs for worker {worker_name}"
         )
         for _ in range(n_processes_to_submit):
-            resources = worker.resources or {}
+            resources = worker.get_resources() or {}
             batch_uid = suuid()
             remote_path = Path(get_job_path(batch_uid, None, worker.batch.work_dir))
             qout_fpath = remote_path / OUT_FNAME
@@ -1642,9 +1688,9 @@ class Runner:
 
     def cleanup(self) -> None:
         """Close all the connections after stopping the Runner."""
-        for worker_name, host in self.hosts.items():
+        for worker_name, backend in self.transfer_backends.items():
             try:
-                host.close()
+                backend.close()
             except Exception:
                 logging.exception(
                     f"error while closing connection to worker {worker_name}"
