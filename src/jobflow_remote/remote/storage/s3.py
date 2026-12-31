@@ -56,22 +56,19 @@ class S3Storage(BaseCloudStorage):
         self.profile_name = profile_name
         self.endpoint_url = endpoint_url
 
-    def _get_client(self) -> Any:
-        """Return the boto3 S3 client, created on the first call."""
-        if self._client is None:
-            try:
-                import boto3
-            except ModuleNotFoundError as exc:
-                msg = "S3Storage needs boto3. Install it with 'pip install boto3'."
-                raise ImportError(msg) from exc
-            try:
-                session = boto3.Session(
-                    region_name=self.region_name, profile_name=self.profile_name
-                )
-                self._client = session.client("s3", endpoint_url=self.endpoint_url)
-            except _BOTO_ERRORS as exc:
-                raise StorageError(f"Failed to create the S3 client: {exc}") from exc
-        return self._client
+    def _create_client(self) -> Any:
+        try:
+            import boto3
+        except ModuleNotFoundError as exc:
+            msg = "S3Storage needs boto3. Install it with 'pip install boto3'."
+            raise ImportError(msg) from exc
+        try:
+            session = boto3.Session(
+                region_name=self.region_name, profile_name=self.profile_name
+            )
+            return session.client("s3", endpoint_url=self.endpoint_url)
+        except _BOTO_ERRORS as exc:
+            raise StorageError(f"Failed to create the S3 client: {exc}") from exc
 
     def as_container_dict(self) -> dict:
         # The profile exists only on the machine of the Runner.

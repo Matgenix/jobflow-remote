@@ -246,9 +246,10 @@ def test_optional_store(job_controller, runner, two_flows_four_jobs):
     assert len(runner._cached_jobstores) == 2
 
 
-def test_cloud_worker(
-    cloud_worker, job_controller, runner, s3_storage, monkeypatch, caplog
-):
+@pytest.mark.parametrize(
+    "cloud_worker", ["cloud_worker_dict", "gcp_worker_dict"], indirect=True
+)
+def test_cloud_worker(cloud_worker, job_controller, runner, monkeypatch, caplog):
     from jobflow import Flow
     from qtoolkit.core.data_objects import (
         QCloudResources,
@@ -276,7 +277,8 @@ def test_cloud_worker(
     assert job_controller.count_jobs(states=JobState.COMPLETED) == 2
     assert job_controller.get_job_output(job_id=j2.uuid) == "hello"
     job_info = job_controller.get_job_info(job_id=j1.uuid)
-    assert "shared.txt" in s3_storage.listdir(job_info.run_dir)
+    storage = runner.get_transfer_backend("test_cloud_worker")
+    assert "shared.txt" in storage.listdir(job_info.run_dir)
     # the Runner does not look for the queue files
     assert "queue.out" not in caplog.text
     with pytest.raises(TypeError, match="does not have a host"):
@@ -293,7 +295,7 @@ def test_cloud_worker(
     job_controller.rerun_job(job_id=j2.uuid, force=True, delete_files=False)
     runner.checkout()
     runner.advance_state([JobState.CHECKED_OUT.value])
-    files = s3_storage.listdir(job_controller.get_job_info(job_id=j2.uuid).run_dir)
+    files = storage.listdir(job_controller.get_job_info(job_id=j2.uuid).run_dir)
     assert "jfremote_out.json" not in files
     assert "remote_job_data.json" in files
 

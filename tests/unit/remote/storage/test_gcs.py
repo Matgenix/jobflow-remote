@@ -21,6 +21,27 @@ def test_rmtree_ignores_missing_objects(gcs_storage, monkeypatch):
     assert gcs_storage.rmtree("/d", raise_on_error=True)
 
 
+def test_rmtree_continues_after_refused_object(gcs_storage, monkeypatch):
+    from google.api_core.exceptions import Forbidden
+    from google.cloud.storage import Bucket
+
+    from jobflow_remote.remote.storage import StorageError
+
+    delete_blob = Bucket.delete_blob
+
+    def refuse_first(self, name, **kwargs):
+        if name.endswith("a.txt"):
+            raise Forbidden("FAKE ERROR")
+        delete_blob(self, name, **kwargs)
+
+    for name in ("a.txt", "b.txt"):
+        gcs_storage.put(io.BytesIO(b"x"), f"/d/{name}")
+    monkeypatch.setattr(Bucket, "delete_blob", refuse_first)
+    with pytest.raises(StorageError, match="FAKE ERROR"):
+        gcs_storage.rmtree("/d", raise_on_error=True)
+    assert gcs_storage.listdir("/d") == ["a.txt"]
+
+
 def test_errors(gcs_storage, tmp_path, monkeypatch):
     import sys
 

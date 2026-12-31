@@ -12,7 +12,7 @@ from jobflow_remote.remote.storage.base import (
 )
 
 try:
-    from google.api_core.exceptions import GoogleAPIError, NotFound
+    from google.api_core.exceptions import ClientError, GoogleAPIError, NotFound
     from google.auth.exceptions import GoogleAuthError
     from google.cloud.storage.exceptions import DataCorruption
     from requests.exceptions import RequestException  # type: ignore[import-untyped]
@@ -45,25 +45,22 @@ class GCSStorage(BaseCloudStorage):
 
     uri_scheme = "gs"
 
-    def _get_client(self) -> Any:
-        """Return the Google Cloud Storage client, created on the first call."""
-        if self._client is None:
-            try:
-                from google.cloud import storage
-            except ImportError as exc:
-                msg = (
-                    "GCSStorage needs google-cloud-storage. Install it with "
-                    "'pip install google-cloud-storage'."
-                )
-                raise ImportError(msg) from exc
-            try:
-                # The requests for the objects of a bucket do not need a project.
-                self._client = storage.Client(project=None)
-            except _GCS_ERRORS as exc:
-                raise StorageError(
-                    f"Failed to create the Google Cloud Storage client: {exc}"
-                ) from exc
-        return self._client
+    def _create_client(self) -> Any:
+        try:
+            from google.cloud import storage
+        except ImportError as exc:
+            msg = (
+                "GCSStorage needs google-cloud-storage. Install it with "
+                "'pip install google-cloud-storage'."
+            )
+            raise ImportError(msg) from exc
+        try:
+            # The requests for the objects of a bucket do not need a project.
+            return storage.Client(project=None)
+        except _GCS_ERRORS as exc:
+            raise StorageError(
+                f"Failed to create the Google Cloud Storage client: {exc}"
+            ) from exc
 
     def _get_blob(self, path: str | Path) -> Any:
         """Return the object of the file ``path``."""
@@ -142,15 +139,27 @@ class GCSStorage(BaseCloudStorage):
                 raise ValueError(msg)
             logger.error(msg)
             return False
+        delete_errors: list[str] = []
         try:
-            # A missing object is ignored, as in ``remove``.
-            self._get_client().bucket(self.bucket).delete_blobs(
-                list(self._list_blobs(path)), on_error=lambda _blob: None
-            )
+            bucket = self._get_client().bucket(self.bucket)
+            for blob in list(self._list_blobs(path)):
+                try:
+                    bucket.delete_blob(blob.name)
+                except NotFound:
+                    pass
+                except ClientError as exc:
+                    delete_errors.append(f"{blob.name}: {exc}")
         except _GCS_ERRORS as exc:
             msg = f"Failed to delete {self.get_uri(path)}: {exc}"
             if raise_on_error:
                 raise StorageError(msg) from exc
+            logger.warning(msg)
+            return False
+
+        if delete_errors:
+            msg = f"Failed to delete some objects under {self.get_uri(path)}: {delete_errors}"
+            if raise_on_error:
+                raise StorageError(msg)
             logger.warning(msg)
             return False
         return True

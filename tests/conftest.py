@@ -400,6 +400,36 @@ def cloud_worker_dict(s3_storage, tmp_path):
 
 
 @pytest.fixture()
+def gcp_worker_dict(gcs_storage, tmp_path, monkeypatch):
+    """The configuration of a CloudWorker with a mock Google Cloud Batch client."""
+    gcp_batch = pytest.importorskip("qtoolkit.api.gcp_batch")
+    batch_v1 = pytest.importorskip("google.cloud.batch_v1")
+    from unittest.mock import create_autospec
+
+    client = create_autospec(batch_v1.BatchServiceClient, instance=True)
+    client.get_job.side_effect = lambda name, **_kwargs: batch_v1.Job(
+        name=name, status={"state": "SUCCEEDED"}
+    )
+    monkeypatch.setattr(gcp_batch.GCPBatchIO, "_create_client", lambda _self: client)
+
+    container = {"imageUri": "python:3.12"}
+    return {
+        "type": "cloud",
+        "scheduler_type": "gcp_batch",
+        "scheduler_kwargs": {
+            "project_id": "my-project",
+            "region": "us-central1",
+            "job_template": {
+                "taskGroups": [{"taskSpec": {"runnables": [{"container": container}]}}]
+            },
+        },
+        "storage_type": "gcs",
+        "storage_kwargs": {"bucket": gcs_storage.bucket, "prefix": gcs_storage.prefix},
+        "container_work_dir": str(tmp_path / "container"),
+    }
+
+
+@pytest.fixture()
 def job_controller_drop(random_project_name, job_controller):
     """Yields a jobcontroller instance for the test suite that also sets up the
     jobstore. Drops the database at the end of the test.

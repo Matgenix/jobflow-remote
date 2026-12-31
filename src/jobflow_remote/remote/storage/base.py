@@ -48,8 +48,14 @@ class BaseCloudStorage(BaseTransfer):
         self._client: Any = None
 
     @abc.abstractmethod
+    def _create_client(self) -> Any:
+        """Create the client of the cloud provider."""
+
     def _get_client(self) -> Any:
         """Return the client of the cloud provider, created on the first call."""
+        if self._client is None:
+            self._client = self._create_client()
+        return self._client
 
     def _to_key(self, path: str | Path) -> str:
         """Return the key of ``path`` in the bucket."""

@@ -187,23 +187,28 @@ def write_project_conf(mongoclient, project_name, database_name, tmp_proj_dir, w
 
 
 @pytest.fixture()
-def cloud_worker(cloud_worker_dict, patch_project, monkeypatch):
+def cloud_worker(request, patch_project, monkeypatch):
     """
     Add a CloudWorker named test_cloud_worker to the project.
 
-    The mock AWS Batch does not run the jobs, so the command of the container is
+    The configuration is cloud_worker_dict or the fixture given as parameter. The
+    mock services do not run the jobs, so the command of the container is
     executed when the job is submitted. Use it before the fixtures that load the
     project (e.g. job_controller).
     """
+    # This skips the test if qtoolkit has no API schedulers.
+    cloud_worker_dict = request.getfixturevalue(
+        getattr(request, "param", "cloud_worker_dict")
+    )
     import shlex
 
-    from qtoolkit.api import AWSBatchIO
+    from qtoolkit.api.base import BaseAPISchedulerIO
     from qtoolkit.core.data_objects import QCloudResources
 
     from jobflow_remote import SETTINGS
     from jobflow_remote.testing.cli import run_check_cli
 
-    submit = AWSBatchIO.submit
+    submit = BaseAPISchedulerIO.submit
 
     def submit_and_run(self, commands, options=None):
         result = submit(self, commands=commands, options=options)
@@ -212,7 +217,7 @@ def cloud_worker(cloud_worker_dict, patch_project, monkeypatch):
         run_check_cli(args)
         return result
 
-    monkeypatch.setattr(AWSBatchIO, "submit", submit_and_run)
+    monkeypatch.setattr(BaseAPISchedulerIO, "submit", submit_and_run)
     # the -fe option in the command of the container changes this setting
     monkeypatch.setattr(SETTINGS, "cli_full_exc", True)
 
