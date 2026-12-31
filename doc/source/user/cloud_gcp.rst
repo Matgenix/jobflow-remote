@@ -622,7 +622,8 @@ Deleting the setup
 ==================
 
 These steps delete the VM with its MongoDB database, and the disk with all job folders.
-The bucket and its copies of the job folders are kept.
+The bucket and its copies of the job folders are kept. If you have the cluster of
+:ref:`cloud_kubernetes`, delete it first (:ref:`cloud_kubernetes_delete`).
 
 1. On the VM, stop the ``Runner`` and then the jobs that are still queued or
    running. A job that runs without the VM keeps costing money until its time limit.

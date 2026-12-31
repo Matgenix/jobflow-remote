@@ -2126,7 +2126,9 @@ Deleting the AWS stack
 ======================
 
 Deleting the stack deletes the EFS file system with all job folders on it.
-The S3 bucket and its copies of the job folders are kept.
+The S3 bucket and its copies of the job folders are kept. If you have the
+cluster of :ref:`cloud_kubernetes`, delete it first
+(:ref:`cloud_kubernetes_delete`).
 
 1. Stop the jobs that are still queued or running, then stop the
    ``Runner``. Use the tab of the place where the ``Runner`` runs (Part 2).

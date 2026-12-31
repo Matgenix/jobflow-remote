@@ -82,7 +82,7 @@ Step 1. Create the cluster
             PROJECT=$(gcloud config get-value project) REGION=us-central1
             ACCOUNT=jfr-lab@$PROJECT.iam.gserviceaccount.com
             gcloud services enable container.googleapis.com
-            for role in container.defaultNodeServiceAccount container.developer; do
+            for role in container.defaultNodeServiceAccount container.clusterViewer; do
               gcloud projects add-iam-policy-binding $PROJECT --member=serviceAccount:$ACCOUNT --role=roles/$role --condition=None > /dev/null
             done
             gcloud container clusters create-auto jfr-lab --region=$REGION --network=jfr-lab --subnetwork=jfr-lab --service-account=$ACCOUNT
@@ -90,13 +90,17 @@ Step 1. Create the cluster
 
         In Cloud Shell, create the namespace ``jfr``, which is the part of the cluster
         for the jobs, and the service account ``jfr-job``. Pods with this service account
-        can read and write the bucket.
+        can read and write the bucket. The ``Runner`` gets edit rights only in this
+        namespace. The cluster sees the account of the ``Runner`` as its email or as its
+        ID, so the command names both.
 
         .. code-block:: bash
 
             PROJECT=$(gcloud config get-value project)
+            ACCOUNT=jfr-lab@$PROJECT.iam.gserviceaccount.com
             kubectl create namespace jfr
             kubectl create serviceaccount jfr-job --namespace=jfr
+            kubectl create rolebinding jfr-runner --namespace=jfr --clusterrole=edit --user=$ACCOUNT --user=$(gcloud iam service-accounts describe $ACCOUNT --format='value(uniqueId)')
             NUMBER=$(gcloud projects describe $PROJECT --format='value(projectNumber)')
             gcloud storage buckets add-iam-policy-binding gs://jfr-lab-$PROJECT --role=roles/storage.objectUser --member="principal://iam.googleapis.com/projects/$NUMBER/locations/global/workloadIdentityPools/$PROJECT.svc.id.goog/subject/ns/jfr/sa/jfr-job" > /dev/null
 
@@ -219,9 +223,9 @@ Step 2. Connect the Runner to the cluster
 Step 3. Add the worker to the project file
 ------------------------------------------
 
-The script below adds a worker for a container image to the project file. Run its last
-three lines again after every run of ``make_project.py``, which writes the project file
-without this worker.
+The script below adds one worker per container image to the project file. Run the last
+three lines of the block again after every run of ``make_project.py``, which writes the
+project file without these workers.
 
 .. tab-set::
     :sync-group: cluster
@@ -235,12 +239,12 @@ without this worker.
 
             cat > add_kubernetes.py <<'EOF'
             import subprocess
-            import sys
             from pathlib import Path
 
             import yaml
 
-            name, image = sys.argv[1:]
+            # Worker name: container image
+            IMAGES = {"gke_cpu": "docker.io/library/python:3.12"}
             REGION = "us-central1"
             SHARED = "/mnt/disks/jfr"
             PROJECT = subprocess.run(
@@ -274,7 +278,7 @@ without this worker.
                             "spec": {
                                 "restartPolicy": "Never",
                                 "serviceAccountName": "jfr-job",
-                                "activeDeadlineSeconds": 7200,
+                                "activeDeadlineSeconds": 172800,
                                 "containers": [container],
                                 # The disk of the Runner VM
                                 "volumes": [{"name": "jfr", "nfs": {"server": "10.42.0.2", "path": SHARED}}],
@@ -286,22 +290,23 @@ without this worker.
 
             path = Path.home() / ".jfremote" / "gcp_ht.yaml"
             project = yaml.safe_load(path.read_text())
-            project["workers"][name] = {
-                "type": "cloud",
-                "scheduler_type": "kubernetes",
-                "scheduler_kwargs": {
-                    "namespace": "jfr",
-                    "context": f"gke_{PROJECT}_{REGION}_jfr-lab",
-                    "job_template": job_template(image),
-                },
-                "storage_type": "gcs",
-                "storage_kwargs": {"bucket": f"jfr-lab-{PROJECT}", "prefix": "runs"},
-                "container_work_dir": f"{SHARED}/runs",
-            }
+            for name, image in IMAGES.items():
+                project["workers"][name] = {
+                    "type": "cloud",
+                    "scheduler_type": "kubernetes",
+                    "scheduler_kwargs": {
+                        "namespace": "jfr",
+                        "context": f"gke_{PROJECT}_{REGION}_jfr-lab",
+                        "job_template": job_template(image),
+                    },
+                    "storage_type": "gcs",
+                    "storage_kwargs": {"bucket": f"jfr-lab-{PROJECT}", "prefix": "runs"},
+                    "container_work_dir": f"{SHARED}/runs",
+                }
             path.write_text(yaml.safe_dump(project, sort_keys=False))
-            print(f"Added {name} to {path}")
+            print(f"Added {', '.join(IMAGES)} to {path}")
             EOF
-            python add_kubernetes.py gke_cpu docker.io/library/python:3.12
+            python add_kubernetes.py
             jf -p gcp_ht project check --errors
             sudo systemctl restart jfr-runner
 
@@ -313,12 +318,12 @@ without this worker.
         .. code-block:: bash
 
             cat > add_kubernetes.py <<'EOF'
-            import sys
             from pathlib import Path
 
             import yaml
 
-            name, image = sys.argv[1:]
+            # Worker name: container image
+            IMAGES = {"eks_cpu": "docker.io/library/python:3.12"}
             SHARED = "/mnt/jfr"
 
 
@@ -345,7 +350,7 @@ without this worker.
                             "spec": {
                                 "restartPolicy": "Never",
                                 "serviceAccountName": "jfr-job",
-                                "activeDeadlineSeconds": 7200,
+                                "activeDeadlineSeconds": 172800,
                                 # The machines of the NodePool in eks_nodes.yaml
                                 "nodeSelector": {
                                     "karpenter.sh/nodepool": "jfr",
@@ -365,22 +370,23 @@ without this worker.
 
             path = Path.home() / ".jfremote" / "aws_ht.yaml"
             project = yaml.safe_load(path.read_text())
-            project["workers"][name] = {
-                "type": "cloud",
-                "scheduler_type": "kubernetes",
-                "scheduler_kwargs": {
-                    "namespace": "jfr",
-                    "context": "jfr-eks",
-                    "job_template": job_template(image),
-                },
-                "storage_type": "s3",
-                "storage_kwargs": project["workers"]["aws_cpu"]["storage_kwargs"],
-                "container_work_dir": f"{SHARED}/runs",
-            }
+            for name, image in IMAGES.items():
+                project["workers"][name] = {
+                    "type": "cloud",
+                    "scheduler_type": "kubernetes",
+                    "scheduler_kwargs": {
+                        "namespace": "jfr",
+                        "context": "jfr-eks",
+                        "job_template": job_template(image),
+                    },
+                    "storage_type": "s3",
+                    "storage_kwargs": project["workers"]["aws_cpu"]["storage_kwargs"],
+                    "container_work_dir": f"{SHARED}/runs",
+                }
             path.write_text(yaml.safe_dump(project, sort_keys=False))
-            print(f"Added {name} to {path}")
+            print(f"Added {', '.join(IMAGES)} to {path}")
             EOF
-            python add_kubernetes.py eks_cpu docker.io/library/python:3.12
+            python add_kubernetes.py
             jf -p aws_ht project check --errors
             sudo systemctl restart jfr-runner
 
@@ -393,8 +399,8 @@ of CPU, memory, and GPUs as strings.
 
 To use your own image, build it first. On GKE, follow Part 2, Step 1 of
 :ref:`cloud_gcp` up to ``gcloud builds submit``. On EKS, follow
-:ref:`cloud_build_image`. Type its tag and a name for its worker into the boxes, and add
-the worker.
+:ref:`cloud_build_image`. Type its tag and a name for its worker into the boxes. Then
+add the image to ``add_kubernetes.py`` and run the script again.
 
 .. raw:: html
 
@@ -413,7 +419,8 @@ the worker.
 
         .. code-block:: bash
 
-            python add_kubernetes.py <worker> "us-central1-docker.pkg.dev/$(gcloud config get-value project)/jfr-lab/jobs:<image_tag>"
+            sed -i "s|^\(IMAGES = {.*\)}$|\1, \"<worker>\": \"us-central1-docker.pkg.dev/$(gcloud config get-value project)/jfr-lab/jobs:<image_tag>\"}|" add_kubernetes.py
+            python add_kubernetes.py
             jf -p gcp_ht project check --errors
             sudo systemctl restart jfr-runner
 
@@ -425,7 +432,8 @@ the worker.
         .. code-block:: bash
 
             REPOSITORY=$(aws cloudformation describe-stacks --stack-name jfr-lab --query "Stacks[0].Outputs[?OutputKey=='EcrRepositoryUri'].OutputValue" --output text)
-            python add_kubernetes.py <worker> "$REPOSITORY:<image_tag>"
+            sed -i "s|^\(IMAGES = {.*\)}$|\1, \"<worker>\": \"$REPOSITORY:<image_tag>\"}|" add_kubernetes.py
+            python add_kubernetes.py
             jf -p aws_ht project check --errors
             sudo systemctl restart jfr-runner
 
@@ -539,7 +547,8 @@ Part 2: Choosing the resources of each job
 
 ``QCloudResources`` has the same fields as on AWS (see :ref:`cloud_resources`),
 except ``queue_name``. Kubernetes starts a pod on a machine that has the requested
-``vcpus`` and ``memory`` free. To choose the machine type or a Spot machine for a job,
+``vcpus`` and ``memory`` free. The jobs run on On-Demand machines, while the other two
+guides use Spot by default. To choose the machine type or a Spot machine for a job,
 set them in ``scheduler_kwargs``. They are merged into the ``job_template`` of the
 worker.
 
@@ -594,7 +603,7 @@ worker.
     .. tab-item:: EKS
         :sync: eks
 
-        This job runs alone on an On-Demand instance with 64 vCPUs:
+        This job runs on an On-Demand instance with 64 vCPUs:
 
         .. code-block:: python
 
@@ -623,20 +632,22 @@ worker.
 
         * For a Spot instance, add ``"karpenter.sh/capacity-type": "spot"`` to the
           ``nodeSelector`` and leave out the ``annotations``.
+        * This guide does not cover GPUs on EKS. The ``NodePool`` has no GPU instance type,
+          so a job with ``gpus`` waits until you stop it.
 
 * A machine with 64 vCPUs has fewer than 64 free, since Kubernetes itself needs some.
   Request about 4 less. ``vcpus`` is no limit, so MPI can still use all 64.
-* A job without ``time_limit`` stops after 2 hours, the ``activeDeadlineSeconds`` of
+* A job without ``time_limit`` stops after 48 hours, the ``activeDeadlineSeconds`` of
   the ``job_template``. The time includes the download of the image, but not the time
   until a machine is ready.
-* Google and AWS can take back a Spot machine at any time. The job then starts again
-  from the beginning, at most 2 times, so use On-Demand machines for long jobs.
-  ``max_retries`` changes this number. Jobs that fail for another reason do not start
-  again.
-* The ``annotations`` keep Kubernetes from moving a running job to another machine, for
-  7 days on GKE. On EKS, an update of the machine waits at most 48 hours for the job.
-  Do not use them for Spot machines. The job may then not start again after its
-  machine is taken back.
+* Google and AWS can take back a Spot machine at any time. The cluster can also replace
+  an On-Demand machine, for example for an update. The job then starts again from the
+  beginning, at most 2 times. ``max_retries`` changes this number. Jobs that fail in the
+  container or reach their time limit do not start again.
+* For long jobs, use On-Demand machines and the ``annotations`` of the example. They keep
+  Kubernetes from moving a running job to another machine, for 7 days on GKE. On EKS, an
+  update of the machine waits at most 48 hours for the job. Do not use them for Spot
+  machines. The job may then not start again after its machine is taken back.
 * Kubernetes has no option for the stack limit. If your code needs a large stack, add
   ``ulimit -s unlimited`` to the ``pre_run`` of the job.
 * A job runs on one machine. Jobs with MPI over several machines are not supported.
@@ -671,8 +682,11 @@ information:
 
             jf -p aws_ht job info <db_id>
 
-A job shows ``SUBMITTED`` until its container starts. For the reason why a job waits or
-failed, use ``kubectl`` in Cloud Shell (GKE) or CloudShell (EKS):
+A job shows ``SUBMITTED`` until its container starts. If the code of the job failed,
+``error`` has the message. If Kubernetes stopped the job, ``queue_state_reason`` often
+has only the exit code, for example 137 at the time limit or if the memory was not
+enough. To see the exact reason, or why a job waits, use ``kubectl`` in Cloud Shell
+(GKE) or CloudShell (EKS):
 
 .. code-block:: bash
 
@@ -698,8 +712,17 @@ this name into the box, and run the commands in Cloud Shell or CloudShell:
   after 10 minutes, check the quotas, the machine type, and the requested resources. The
   machine type may also have no free capacity.
 * A wrong image name or a missing shared folder shows as ``ImagePullBackOff`` or
-  ``FailedMount``. The job then waits until its time limit. Stop it with
-  ``jf job stop`` and its DB id, as in :ref:`cloud_manage`.
+  ``FailedMount``. The job then waits until its time limit, 48 hours by default, and
+  costs money during this time. Stop it with ``jf job stop`` and its DB id, as in
+  :ref:`cloud_manage`.
+* If the error of a job in ``REMOTE_ERROR`` contains ``JOB_ID_UNKNOWN``, Kubernetes may
+  have received the job and run it. Delete it before you retry, rerun, or delete the job
+  with ``jf``. Type the ``job_id`` from the error into the box above, and run:
+
+  .. code-block:: bash
+
+      kubectl delete job <k8s_job> --namespace=jfr --ignore-not-found
+
 * Kubernetes deletes a finished ``Job`` after one day, and its log earlier if the
   machine is deleted. The files of the job stay in the shared folder and in the
   bucket.
@@ -732,7 +755,7 @@ stay. Delete the cluster before the setup of :ref:`cloud_gcp` or the stack of
 
                PROJECT=$(gcloud config get-value project) REGION=us-central1
                gcloud container clusters delete jfr-lab --region=$REGION --quiet
-               for role in container.defaultNodeServiceAccount container.developer; do
+               for role in container.defaultNodeServiceAccount container.clusterViewer; do
                  gcloud projects remove-iam-policy-binding $PROJECT --member=serviceAccount:jfr-lab@$PROJECT.iam.gserviceaccount.com --role=roles/$role --condition=None > /dev/null
                done
                NUMBER=$(gcloud projects describe $PROJECT --format='value(projectNumber)')
