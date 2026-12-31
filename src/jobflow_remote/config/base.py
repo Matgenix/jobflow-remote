@@ -357,6 +357,20 @@ class HostWorker(WorkerBase):
             raise ValueError("`work_dir` must be an absolute path")
         return v
 
+    @model_validator(mode="after")
+    def check_batch_max_jobs(self) -> HostWorker:
+        """
+        Check that ``max_jobs`` is set for a batch worker.
+
+        The runner needs it to determine how many batch processes to submit.
+        """
+        if self.batch is not None and self.max_jobs is None:
+            raise ValueError(
+                "`max_jobs` must be set for a batch worker: it is the maximum "
+                "number of batch processes in the queue"
+            )
+        return self
+
     def get_scheduler_io(self) -> BaseSchedulerIO:
         """
         Get the scheduler IO from QToolKit depending on scheduler_type.

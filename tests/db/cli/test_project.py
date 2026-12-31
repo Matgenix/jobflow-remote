@@ -194,6 +194,7 @@ def test_check_conflicts(job_controller, monkeypatch, tmp_dir, run_check_cli) ->
         "scheduler_type": "shell",
         "type": "local",
         "work_dir": "/some/test/path/work",
+        "max_jobs": 1,
         "batch": {
             "jobs_handle_dir": "/some/test/path/shared_handles",
             "work_dir": "/some/test/path/batch",

@@ -315,6 +315,12 @@ def format_flow_info(
     title = Text(
         f"Flow: {flow_info.name} - {flow_info.flow_id} - {flow_info.state.name}"
     )
+    if flow_info.is_locked:
+        locked = " - LOCKED"
+        if flow_info.lock_time:
+            lock_time = convert_utc_time(flow_info.lock_time).strftime(fmt_datetime)
+            locked += f" since {lock_time}{time_zone_str}"
+        title.append(locked, style="bold red")
     if verbosity > 0:
         title = Group(title, Text("Metadata:"), Pretty(flow_info.flow_metadata))
     table = get_job_info_table(
@@ -759,13 +765,60 @@ def format_failed_conditions(failed_conditions: list[tuple[Version, dict]]):
     return Markdown(msg)
 
 
+def get_batch_process_folder(
+    batch_doc: BatchDoc, workers: dict[str, WorkerBase]
+) -> str | None:
+    """
+    Get the folder of a batch process on its worker.
+
+    Parameters
+    ----------
+    batch_doc
+        The batch process.
+    workers
+        The workers of the project, by name.
+
+    Returns
+    -------
+    str or None
+        The folder, or None if the worker is not in the project or is not a
+        batch worker anymore.
+    """
+    worker = workers.get(batch_doc.worker)
+    if worker is None or not worker.is_batch:
+        return None
+    return get_job_path(batch_doc.batch_uid, None, worker.batch.work_dir)
+
+
 def get_batch_processes_table(
-    batch_processes: list,
+    batch_processes: list[BatchDoc],
     workers: dict[str, WorkerBase],
     verbosity: int = 0,
     title: str = "Running batches info",
     status: bool = False,
-):
+) -> Table:
+    """
+    Create a table with the information about the batch processes.
+
+    Parameters
+    ----------
+    batch_processes
+        The batch processes to show.
+    workers
+        The workers of the project, by name.
+    verbosity
+        If larger than 0 the Jobs and the last update of each process are shown.
+    title
+        The title of the table.
+    status
+        If True the state of each process is shown.
+
+    Returns
+    -------
+    Table
+        The table with one row for each batch process. The folder is empty if the
+        worker is not in the project or is not a batch worker anymore.
+    """
     table = Table(title=title)
     table.add_column("Process ID")
     table.add_column("Batch UID")
@@ -778,12 +831,11 @@ def get_batch_processes_table(
         table.add_column(header_name_data_getter_map["last_updated"][0])
 
     for batch_data in batch_processes:
-        worker = workers[batch_data.worker]
         row = [
             batch_data.process_id,
             batch_data.batch_uid,
             batch_data.worker,
-            get_job_path(batch_data.batch_uid, None, worker.batch.work_dir),
+            get_batch_process_folder(batch_data, workers) or "",
         ]
         if status:
             row.append(batch_data.batch_state.value)
@@ -824,6 +876,38 @@ def get_runner_pings_table(runner_pings: list[dict]) -> Table:
     return table
 
 
+def get_indexes_table(indexes: dict[str, dict], title: str) -> Table:
+    """
+    Create a table with the information about the indexes of a collection.
+
+    Parameters
+    ----------
+    indexes
+        The indexes of a collection, as returned by pymongo's index_information.
+    title
+        The title of the table.
+
+    Returns
+    -------
+    Table
+        The table with the name, the keys and the options of each index.
+    """
+    # keys that are not relevant for the user
+    skip_keys = {"key", "v", "ns", "background"}
+
+    table = Table(title=title)
+    table.add_column("Name")
+    table.add_column("Keys")
+    table.add_column("Options")
+
+    for name, info in indexes.items():
+        keys = ", ".join(f"{field}: {direction}" for field, direction in info["key"])
+        options = ", ".join(f"{k}={v}" for k, v in info.items() if k not in skip_keys)
+        table.add_row(name, keys, options)
+
+    return table
+
+
 BATCH_INFO_ORDER = [
     "process_id",
     "batch_uid",
@@ -839,7 +923,25 @@ BATCH_INFO_ORDER = [
 ]
 
 
-def format_batch_info(batch_doc: BatchDoc, worker):
+def format_batch_info(
+    batch_doc: BatchDoc, workers: dict[str, WorkerBase]
+) -> ConsoleRenderable:
+    """
+    Format the information about a batch process.
+
+    Parameters
+    ----------
+    batch_doc
+        The batch process.
+    workers
+        The workers of the project, by name.
+
+    Returns
+    -------
+    ConsoleRenderable
+        The formatted information. The folder is None if the worker is not in the
+        project or is not a batch worker anymore.
+    """
     d = batch_doc.dict()
 
     # convert dates at the first level and for the remote error
@@ -849,7 +951,7 @@ def format_batch_info(batch_doc: BatchDoc, worker):
 
     d = jsanitize(d, allow_bson=True, enum_values=True, strict=True)
 
-    d["process_folder"] = get_job_path(batch_doc.batch_uid, None, worker.batch.work_dir)
+    d["process_folder"] = get_batch_process_folder(batch_doc, workers)
 
     # reorder the keys
     sorted_d = {}

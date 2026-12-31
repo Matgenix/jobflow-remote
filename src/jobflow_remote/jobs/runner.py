@@ -1245,8 +1245,8 @@ class Runner:
             self.batch_update_run_finished_jobs(batch_manager, worker_name, worker)
 
     def batch_update_running_jobs(
-        self, batch_manager: RemoteBatchManager, worker_name: str, worker
-    ) -> list[tuple[str, int, str]]:
+        self, batch_manager: RemoteBatchManager, worker_name: str, worker: WorkerBase
+    ) -> list[tuple[str, int, str]] | None:
         """Update the status of running jobs.
 
         Parameters
@@ -1260,9 +1260,10 @@ class Runner:
 
         Returns
         -------
-        list
+        list or None
             The list of job ids, job indexes and batch unique ids in the host
-            running directory.
+            running directory or None if the list could not be retrieved from
+            the worker.
         """
         logger.debug("update batch jobs: update running jobs")
         batch_processes = self.job_controller.get_batches(
@@ -1270,7 +1271,6 @@ class Runner:
             batch_state=[BatchState.SUBMITTED, BatchState.RUNNING],
             limit=0,
         )
-        running_jobs = []
         try:
             running_jobs = batch_manager.get_running()
         except Exception:
@@ -1278,6 +1278,8 @@ class Runner:
                 f"error trying to get the list of batch running jobs for worker: {worker_name}",
                 exc_info=True,
             )
+            # Unknown, not empty: deal with that in the batch_update_status method
+            return None
 
         # Set the process state to BATCH_RUNNING for those that are
         # in the BATCH_SUBMITTED and started.
@@ -1367,7 +1369,7 @@ class Runner:
         queue_manager: QueueManager,
         worker_name: str,
         worker: WorkerBase,
-        running_jobs: list[tuple[str, int, str]],
+        running_jobs: list[tuple[str, int, str]] | None,
     ) -> list[str] | None:
         """Update the status of the batch processes.
 
@@ -1385,12 +1387,14 @@ class Runner:
         worker_name
         worker
         running_jobs
+            The list of job ids, job indexes and batch unique ids of the running jobs. If None the list
+            is unknown and the stopped batch processes are left for the next update.
 
         Returns
         -------
         list or None
-            List of running batch process ids (e.g. Slurm ids) or None if the list of jobs could not be retrieved
-            from the worker.
+            List of the ids (e.g. Slurm ids) of the batch processes in the queue, either pending or running,
+            or None if the list of jobs could not be retrieved from the worker.
 
         """
         logger.debug("update batch jobs: update status")
@@ -1407,10 +1411,11 @@ class Runner:
                 qjobs = queue_manager.get_jobs_list(
                     jobs=processes, user=worker.scheduler_username
                 )
-                running_processes = {
+                # All the processes in the queue, either pending or running
+                queued_processes = {
                     qjob.job_id for qjob in qjobs if qjob.job_id in processes
                 }
-                stopped_processes = set(processes) - running_processes
+                stopped_processes = set(processes) - queued_processes
             except Exception:
                 logger.warning(
                     f"error trying to get the list of batch processes for worker: {worker_name}",
@@ -1420,7 +1425,7 @@ class Runner:
                 # and deal with that in the update_batch_jobs method
                 return None
 
-            for pid in running_processes:
+            for pid in queued_processes:
                 if pid in self._cached_running_batch_pids.get(worker_name, set()):
                     continue
                 batch_uid = next(
@@ -1429,7 +1434,7 @@ class Runner:
                 )
                 if batch_uid is None:
                     logger.warning(
-                        f"failed to find batch unique id for running batch with process id: {pid}",
+                        f"failed to find batch unique id for queued batch with process id: {pid}",
                     )
                     continue
                 batch_dir = get_job_path(
@@ -1441,13 +1446,20 @@ class Runner:
                     batch_dir, BATCH_INFO_FILENAME
                 )
                 start_time = batch_info.get("start_time", None) if batch_info else None
-                self.job_controller.set_running_batch_process(
-                    batch_uid, start_time=start_time
-                )
+                # The file is written when the process starts. Without a start time
+                # the process is considered as still pending in the queue.
                 if start_time:
+                    self.job_controller.set_running_batch_process(
+                        batch_uid, start_time=start_time
+                    )
                     if worker_name not in self._cached_running_batch_pids:
                         self._cached_running_batch_pids[worker_name] = set()
                     self._cached_running_batch_pids[worker_name].add(pid)
+
+            if running_jobs is None:
+                # The jobs of the stopped processes would stay BATCH_RUNNING, since the
+                # finished processes are not checked again. Leave them for the next update.
+                return list(queued_processes)
 
             for pid in stopped_processes:
                 batch_uid = next(
@@ -1472,10 +1484,13 @@ class Runner:
                     end_time = batch_info.get(
                         "end_time", batch_info.get("last_ping_time", None)
                     )
+                    # The runner may not have seen the process running, e.g. if it was stopped
+                    start_time = batch_info.get("start_time", None)
                 else:
                     end_time = None
+                    start_time = None
                 self.job_controller.set_finished_batch_process(
-                    batch_uid, end_time=end_time
+                    batch_uid, end_time=end_time, start_time=start_time
                 )
                 if pid in self._cached_running_batch_pids.get(worker_name, set()):
                     self._cached_running_batch_pids[worker_name].remove(pid)
@@ -1507,7 +1522,7 @@ class Runner:
                 # Also remove the corresponding files from the running folder of batch manager
                 batch_manager.delete_running(batch_uid)
 
-            return list(running_processes)
+            return list(queued_processes)
         return []
 
     def submit_batch_processes(

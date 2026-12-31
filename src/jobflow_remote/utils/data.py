@@ -5,7 +5,7 @@ import os
 import uuid
 from collections.abc import Mapping, MutableMapping
 from copy import deepcopy
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, TypeVar
 from uuid import UUID
 
@@ -195,6 +195,77 @@ def get_past_time_rounded(
     }
 
     return start_modifiers[interval](past)
+
+
+def get_trend_bounds(
+    interval: str,
+    num_intervals: int,
+    interval_timezone: str = "UTC",
+    now: datetime | None = None,
+) -> list[datetime]:
+    """
+    Get the bounds of the latest hours, days, weeks, months or years in a time zone.
+
+    The intervals follow the rules of the time zone date by date: a day is
+    23 or 25 hours long on the days when daylight saving time starts or ends,
+    while an hour is always a real hour. Weeks start on Monday, as in the ISO
+    calendar.
+
+    Parameters
+    ----------
+    interval
+        One of 'hours', 'days', 'weeks', 'months', 'years'.
+    num_intervals
+        The number of intervals. The last one is the interval containing now.
+    interval_timezone
+        The time zone that sets the start of each interval, as accepted by
+        dateutil's ``gettz``: e.g. a name ("Europe/Rome") or an abbreviation
+        of the time zone of the local machine ("CET").
+    now
+        The reference time. A naive datetime is taken as local time.
+        If None, the current time.
+
+    Returns
+    -------
+    list[datetime]
+        The num_intervals + 1 bounds, increasing, as timezone-aware datetimes
+        in UTC: interval i goes from bounds[i] (included) to bounds[i + 1]
+        (excluded). The last bound is the end of the current interval.
+    """
+    valid_intervals = ("hours", "days", "weeks", "months", "years")
+    if interval not in valid_intervals:
+        raise ValueError(
+            f"Unknown interval {interval!r}. Use one of: {', '.join(valid_intervals)}"
+        )
+    if num_intervals < 1:
+        raise ValueError(f"num_intervals should be at least 1, not {num_intervals}")
+    tz = gettz(interval_timezone)
+    if tz is None:
+        raise ValueError(f"Could not determine the timezone for {interval_timezone}")
+    local_now = (now or datetime.now(timezone.utc)).astimezone(tz)
+
+    if interval == "hours":
+        # Hours are steps of real time, 60 minutes each, so that every update
+        # falls in exactly one of them. On the nights when the clocks change,
+        # the local day then has 23 or 25 of them: when the clocks go back, two
+        # of them start at the same clock time. The current hour starts at the
+        # full hour of the local clock, as some zones are offset from UTC by a
+        # fraction of an hour.
+        current_utc = local_now.replace(minute=0, second=0, microsecond=0).astimezone(
+            timezone.utc
+        )
+        return [current_utc + timedelta(hours=i) for i in range(1 - num_intervals, 2)]
+
+    # Days, weeks, months and years start at midnight in the time zone. The
+    # datetime arithmetic is done on the local time, whose offset from UTC is
+    # then computed for each date.
+    start = get_past_time_rounded(
+        interval=interval, num_intervals=num_intervals, reference=local_now
+    )
+    return [
+        (start + relativedelta(**{interval: i})).astimezone(timezone.utc)  # type: ignore[arg-type]
+        for i in range(num_intervals + 1)
+    ]
 
 
 def get_utc_offset(timezone: str):

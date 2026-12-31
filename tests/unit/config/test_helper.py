@@ -16,6 +16,7 @@ def _local_batch_worker(handle_dir: str) -> dict:
         "type": "local",
         "scheduler_type": "shell",
         "work_dir": "/some/test/path/w",
+        "max_jobs": 1,
         "batch": {"jobs_handle_dir": handle_dir, "work_dir": "/some/test/path/batch"},
     }
 
@@ -27,6 +28,7 @@ def _remote_batch_worker(handle_dir: str, *, host: str) -> dict:
         "host": host,
         "user": "alice",
         "work_dir": "/scratch/work",
+        "max_jobs": 1,
         "batch": {"jobs_handle_dir": handle_dir, "work_dir": "/scratch/batch"},
     }
 

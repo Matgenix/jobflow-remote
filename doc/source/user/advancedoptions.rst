@@ -110,7 +110,7 @@ of the Job by the runner proceeds in the standard way.
 In order to define a *batch* worker the ``batch`` section for that worker should be filled
 in the configuration file. In particular the ``jobs_handle_dir`` and ``work_dir`` should be
 defined. These should represent paths in the file system of the workers that will be used
-to manage the remote jobs. In addition the ``max_jobs`` option of the worker should be set.
+to manage the remote jobs. In addition the ``max_jobs`` option of the worker must be set.
 This will define the maximum number of batch jobs simultaneously submitted to the queue.
 An minimal configuration for a *batch* worker would thus be:
 
@@ -211,21 +211,21 @@ To list the *batch processes*, use the command:
 
 .. code-block:: bash
 
-    jfr batch list
+    jf batch list
 
 By default, this shows up to 20 recent batch processes across all batch workers.
 You can customize the output using the following options:
 
-- ``--worker-name``: show only batches from a specific worker
+- ``--worker``: show only batches from a specific worker
 - ``--max-results``: limit the number of results shown (default: 20)
-- ``--batch-state``: filter by batch state
+- ``--state``: filter by batch state
 - ``--verbosity``: increase the verbosity level to include more details
 
 For example, to list all running batches from a specific worker:
 
 .. code-block:: bash
 
-    jfr batch list --worker-name my_batch_worker --batch-state RUNNING
+    jf batch list --worker my_batch_worker --state RUNNING
 
-Increasing the verbosity (``-v`` or ``--verbosity 1``) will also show which jobflow Jobs
+Increasing the verbosity (``-v`` or ``--verbosity``) will also show which jobflow Jobs
 were (or are being) executed within each batch process.
