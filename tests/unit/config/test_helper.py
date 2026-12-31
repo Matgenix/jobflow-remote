@@ -1,5 +1,9 @@
 from __future__ import annotations
 
+from unittest.mock import MagicMock
+
+import pytest
+
 
 def _queue_dict(database: str = "db", collection: str = "jobs") -> dict:
     return {
@@ -138,3 +142,47 @@ def test_check_environment_pre_run_with_comment(tmp_path):
     )
 
     assert _check_environment(worker=worker, host=LocalHost()) is None
+
+
+def test_check_worker_cloud(cloud_worker_dict):
+    from qtoolkit.core.data_objects import QCloudResources, QResources
+
+    from jobflow_remote.config.base import CloudWorker
+    from jobflow_remote.config.helper import check_worker
+
+    def check(**kwargs):
+        return check_worker(CloudWorker(**{**cloud_worker_dict, **kwargs}))
+
+    assert check() == (None, None)
+    assert check(resources=QCloudResources(vcpus=2).as_dict()) == (None, None)
+    # the job queue can be set for each job
+    assert check(scheduler_kwargs={"region_name": "us-east-1"}) == (None, None)
+
+    for kwargs, error in (
+        ({"storage_kwargs": {"bucket": "missing"}}, "S3 bucket 'missing'"),
+        ({"resources": QResources(processes=1).as_dict()}, "QResources"),
+        ({"resources": QCloudResources(time_limit=10).as_dict()}, "60"),
+        ({"scheduler_username": "user"}, "user"),
+    ):
+        assert error in check(**kwargs)[0]
+
+
+def test_check_worker_gcp(cloud_worker_dict, monkeypatch):
+    gcp_batch = pytest.importorskip("qtoolkit.api.gcp_batch")
+
+    from jobflow_remote.config.base import CloudWorker
+    from jobflow_remote.config.helper import check_worker
+
+    client = MagicMock()
+    monkeypatch.setattr(gcp_batch.GCPBatchIO, "_create_client", lambda _self: client)
+    worker = CloudWorker(
+        **{
+            **cloud_worker_dict,
+            "scheduler_type": "gcp_batch",
+            "scheduler_kwargs": {"project_id": "my-project", "region": "us-central1"},
+        }
+    )
+    client.list_jobs.return_value = []
+    assert check_worker(worker) == (None, None)
+    client.list_jobs.side_effect = RuntimeError("project not found")
+    assert "project not found" in check_worker(worker)[0]

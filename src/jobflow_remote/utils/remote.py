@@ -9,7 +9,7 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from jobflow_remote.config.base import Project
-    from jobflow_remote.remote.host.base import BaseHost
+    from jobflow_remote.remote.transfer import BaseTransfer
 
 logger = logging.getLogger(__name__)
 
@@ -39,7 +39,7 @@ class SharedHosts:
 
     _instance: SharedHosts = None
     _ref_count: int = 0
-    _hosts: ClassVar[dict[str, BaseHost]] = {}
+    _hosts: ClassVar[dict[str, BaseTransfer]] = {}
     _project: Project | None = None
 
     def __new__(cls, *args, **kwargs):
@@ -73,7 +73,7 @@ class SharedHosts:
                 "at the same time."
             )
 
-    def get_host(self, worker: str) -> BaseHost:
+    def get_host(self, worker: str) -> BaseTransfer:
         """
         Return the shared host, if already defined, otherwise retrieve
         the host from the project and connect it.
@@ -92,7 +92,7 @@ class SharedHosts:
         if worker in self._hosts:
             return self._hosts[worker]
 
-        host = self._project.workers[worker].get_host()
+        host = self._project.workers[worker].get_transfer_backend()
         host.connect()
         self._hosts[worker] = host
         return host
@@ -134,7 +134,7 @@ class UnsafeDeletionError(Exception):
 
 
 def safe_remove_job_files(
-    host: BaseHost, run_dir: str | Path | None, raise_on_error: bool = False
+    host: BaseTransfer, run_dir: str | Path | None, raise_on_error: bool = False
 ) -> bool:
     if not run_dir:
         return False

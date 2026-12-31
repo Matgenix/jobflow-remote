@@ -316,6 +316,90 @@ def job_controller(random_project_name, request, shared_test_out_dir, patch_proj
 
 
 @pytest.fixture()
+def s3_storage(monkeypatch):
+    """An S3Storage with a prefix, in a bucket of a mock AWS account."""
+    boto3 = pytest.importorskip("boto3")
+    moto = pytest.importorskip("moto")
+
+    from jobflow_remote.remote.storage import S3Storage
+
+    monkeypatch.setenv("AWS_ACCESS_KEY_ID", "testing")
+    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "testing")
+    monkeypatch.setenv("AWS_SESSION_TOKEN", "testing")
+
+    with moto.mock_aws(config={"batch": {"use_docker": False}}):
+        boto3.client("s3", region_name="us-east-1").create_bucket(Bucket="jf-bucket")
+        yield S3Storage(bucket="jf-bucket", prefix="proj", region_name="us-east-1")
+
+
+@pytest.fixture()
+def gcs_storage(monkeypatch):
+    """A GCSStorage with a prefix, in a bucket of a local storage emulator."""
+    emulator = pytest.importorskip("gcp_storage_emulator.server")
+    pytest.importorskip("google.cloud.storage")
+    import socket
+
+    from jobflow_remote.remote.storage import GCSStorage
+
+    with socket.socket() as sock:
+        sock.bind(("localhost", 0))
+        port = sock.getsockname()[1]
+    monkeypatch.setenv("STORAGE_EMULATOR_HOST", f"http://localhost:{port}")
+    server = emulator.create_server(
+        "localhost", port, in_memory=True, default_bucket="jf-bucket"
+    )
+    server.start()
+    yield GCSStorage(bucket="jf-bucket", prefix="proj")
+    server.stop()
+
+
+@pytest.fixture()
+def cloud_worker_dict(s3_storage, tmp_path):
+    """The configuration of a CloudWorker with AWS Batch in the mock AWS account."""
+    pytest.importorskip("qtoolkit.api")
+    import boto3
+
+    iam = boto3.client("iam", region_name="us-east-1")
+    role = iam.create_role(RoleName="batch-role", AssumeRolePolicyDocument="{}")
+    batch = boto3.client("batch", region_name="us-east-1")
+    compute_env = batch.create_compute_environment(
+        computeEnvironmentName="jf-compute-env",
+        type="UNMANAGED",
+        serviceRole=role["Role"]["Arn"],
+    )
+    batch.create_job_queue(
+        jobQueueName="jf-queue",
+        state="ENABLED",
+        priority=1,
+        computeEnvironmentOrder=[
+            {"order": 1, "computeEnvironment": compute_env["computeEnvironmentArn"]}
+        ],
+    )
+    batch.register_job_definition(
+        jobDefinitionName="jf-job-def",
+        type="container",
+        containerProperties={"image": "python:3.12", "vcpus": 1, "memory": 1024},
+    )
+
+    return {
+        "type": "cloud",
+        "scheduler_type": "aws_batch",
+        "scheduler_kwargs": {
+            "job_queue": "jf-queue",
+            "job_definition": "jf-job-def",
+            "region_name": "us-east-1",
+        },
+        "storage_type": "s3",
+        "storage_kwargs": {
+            "bucket": s3_storage.bucket,
+            "prefix": s3_storage.prefix,
+            "region_name": s3_storage.region_name,
+        },
+        "container_work_dir": str(tmp_path / "container"),
+    }
+
+
+@pytest.fixture()
 def job_controller_drop(random_project_name, job_controller):
     """Yields a jobcontroller instance for the test suite that also sets up the
     jobstore. Drops the database at the end of the test.

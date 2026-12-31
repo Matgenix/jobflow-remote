@@ -1,0 +1,41 @@
+# eksctl configuration of an EKS Auto Mode cluster in the network of the stack jfr-lab.
+apiVersion: eksctl.io/v1alpha5
+kind: ClusterConfig
+metadata:
+  name: jfr-lab
+  region: $AWS_REGION
+autoModeConfig:
+  enabled: true
+vpc:
+  subnets:
+    public:
+      one: {id: $SUBNET1}
+      two: {id: $SUBNET2}
+addonsConfig:
+  disableDefaultAddons: true
+addons:
+  - name: aws-efs-csi-driver
+iam:
+  podIdentityAssociations:
+    # Pods with the service account jfr-job can read and write the bucket.
+    - namespace: jfr
+      serviceAccountName: jfr-job
+      permissionPolicy:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Action: ["s3:ListBucket", "s3:GetBucketLocation"]
+            Resource: "arn:aws:s3:::$BUCKET"
+          - Effect: Allow
+            Action: ["s3:GetObject", "s3:PutObject"]
+            Resource: "arn:aws:s3:::$BUCKET/*"
+accessConfig:
+  authenticationMode: API
+  accessEntries:
+    # The Runner has edit rights only in the namespace jfr.
+    - principalARN: arn:aws:iam::$ACCOUNT:role/$RUNNER_ROLE
+      accessPolicies:
+        - policyARN: arn:aws:eks::aws:cluster-access-policy/AmazonEKSEditPolicy
+          accessScope:
+            type: namespace
+            namespaces: [jfr]

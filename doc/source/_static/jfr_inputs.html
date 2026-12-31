@@ -1,0 +1,36 @@
+<style>
+  .jfr-inputs { display: flex; flex-wrap: wrap; gap: 0.5em 1.5em; margin: 0.5em 0 1em; }
+  .jfr-inputs input { font-family: monospace; margin-left: 0.3em; }
+</style>
+<script>
+document.addEventListener("DOMContentLoaded", () => {
+  const inputs = document.querySelectorAll("input[data-jfr]");
+  const names = Array.from(inputs, (input) => input.dataset.jfr);
+  const pattern = new RegExp(`<(${names.join("|")})>`, "g");
+  // Replace inside the text nodes only, so the syntax highlighting stays.
+  const texts = new Map();
+  document.querySelectorAll("div.highlight pre").forEach((pre) => {
+    const walker = document.createTreeWalker(pre, NodeFilter.SHOW_TEXT);
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      if (node.nodeValue.match(pattern)) texts.set(node, node.nodeValue);
+    }
+  });
+  const update = () => {
+    const values = {};
+    inputs.forEach((input) => {
+      if (input.value.trim()) values[input.dataset.jfr] = input.value.trim();
+    });
+    texts.forEach((text, node) => {
+      node.nodeValue = text.replace(pattern, (m, name) => values[name] ?? m);
+    });
+  };
+  inputs.forEach((input) => input.addEventListener("input", () => {
+    // Boxes with the same name share their value.
+    inputs.forEach((other) => {
+      if (other.dataset.jfr === input.dataset.jfr) other.value = input.value;
+    });
+    update();
+  }));
+  update();
+});
+</script>
